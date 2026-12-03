@@ -1,3 +1,14 @@
+keel-nextcloud-19.0 (6) keel; urgency=medium
+
+  * A new build on the keel-lnmp layer of image 19.0-9. The usage screen of
+    confconsole (/etc/confconsole/services.txt of keel-lnmp) no longer shows
+    Webmin on the public addresses, where 12321 is closed since keel-core
+    0.1.5 (handbook decision 0098). It names the access network and the
+    confconsole screen that adds a computer to it: Instance, Admin access.
+    No file of this repository changed.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 03 Dec 2026 14:00:00 +0000
+
 keel-nextcloud-19.0 (5) keel; urgency=medium
 
   * keel-nextcloud-cron does not fail the unit when an outage cuts a run
