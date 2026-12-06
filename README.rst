@@ -35,6 +35,13 @@ What is in it
 ``tests/``                                                      bats, ``coverage.sh`` (kcov), ``commission.yaml`` and ``commission-core.yaml`` (0075)
 ==============================================================  ==============================================
 
+Move from TurnKey Nextcloud
+---------------------------
+
+``docs/migrate-from-turnkey.md`` moves a TurnKey Linux Nextcloud server to
+a Keel Nextcloud node: the versions to cross, the database, the data
+directory, the apps and the values of ``config.php`` that must not change.
+
 Tests
 -----
 
