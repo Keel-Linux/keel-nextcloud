@@ -1,3 +1,27 @@
+keel-nextcloud-19.0 (9) keel; urgency=medium
+
+  * A node whose root file system died answers 503, not 500 (issue 19).
+    The gate cannot run on a dead file system (no exec), but its open mark
+    is on tmpfs and nginx runs from memory, so the site stayed open and
+    every answer was 500 until the node stopped (the failure campaign of
+    2026-12-07, case C7: 4 min 40 s). nginx now also needs a lease: a mark
+    of the present 10 s slot in /run/keel-nextcloud/lease/, which nginx
+    takes from $msec. Each pass of the gate on an open node writes this
+    slot and the next three and removes the slots of the past; the close
+    removes the lease. When no pass ends, the lease runs out 30 to 40 s
+    after the last pass, and nginx answers 503.
+  * The 503 of a lease that ran out has a body of its own. error_page 503
+    of keel-web reads /50x.html from the root file system, and on a dead
+    file system that read gives 500. A node with no open mark still shows
+    the page of keel-web.
+  * A pass that cannot write the lease leaves the site closed, or closes
+    it, and fails.
+  * tests/routes.bats runs the route in a scratch nginx when an nginx
+    binary is there (NGINX_TEST_BIN): no open mark, no lease, a lease of
+    the past, and a lease with the page 50x.html removed.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 21:00:00 +0000
+
 keel-nextcloud-19.0 (8) keel; urgency=medium
 
   * A backup of the site (issue 18). The only backup was the dump of keel
