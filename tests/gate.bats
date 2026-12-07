@@ -33,9 +33,11 @@ EOF
     cat > "$STUBS/redis-cli" <<EOF
 #!/bin/bash
 echo "redis-cli \$* auth=\${REDISCLI_AUTH:-none}" >> "$CALLS"
+# stopped: down until "systemctl start redis-server.service" ran
+if [ "\${NC_TEST_REDIS:-ok}" = stopped ] && [ ! -e "$SCRATCH/redis-started" ]; then echo "Could not connect"; exit 1; fi
 [ "\${NC_TEST_REDIS:-ok}" = down ] && { echo "Could not connect"; exit 1; }
 [ "\${NC_TEST_REDIS:-ok}" = refuse ] && { echo "NOPERM"; exit 0; }
-echo OK
+case "\$*" in *PING) echo PONG ;; *) echo OK ;; esac
 EOF
     # php -r CODE FILE [KEY]: the stub answers what the gate asks of
     # config.php and of the pair file
@@ -79,6 +81,8 @@ EOF
     cat > "$STUBS/systemctl" <<EOF
 #!/bin/bash
 echo "systemctl \$*" >> "$CALLS"
+[ "\$*" = "start redis-server.service" ] && [ -z "\${NC_TEST_REDIS_START_FAILS:-}" ] && : > "$SCRATCH/redis-started"
+[ "\$*" = "start redis-server.service" ] && [ -n "\${NC_TEST_REDIS_START_FAILS:-}" ] && exit 1
 [ -z "\${NC_TEST_RELOAD_FAILS:-}" ]
 EOF
     cat > "$STUBS/chown" <<EOF
@@ -110,7 +114,7 @@ EOF
 
 @test "an open writable node changes nothing" {
     mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
-    : > "$NEXTCLOUD_OPEN"
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
     run "$GATE"
     [ "$status" -eq 0 ]
     run ! grep -q FLUSHALL "$CALLS"
@@ -119,7 +123,7 @@ EOF
 
 @test "a node whose database became read-only closes" {
     mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
-    : > "$NEXTCLOUD_OPEN"
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
     NC_TEST_READ_ONLY=1 run "$GATE"
     [ "$status" -eq 0 ]
     [ ! -e "$NEXTCLOUD_OPEN" ]
@@ -144,7 +148,7 @@ EOF
 
 @test "a database that does not answer closes the site and follows nothing" {
     mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
-    : > "$NEXTCLOUD_OPEN"
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
     NC_TEST_READ_ONLY=fail run "$GATE"
     [ "$status" -eq 0 ]
     [ ! -e "$NEXTCLOUD_OPEN" ]
@@ -191,7 +195,7 @@ EOF
     [ "$status" -eq 0 ]
     # 3 passes: the first opens and looks twice (before and after the
     # flush), the next two find the site open and look once each
-    [ "$(grep -c "redis-cli" "$CALLS")" -eq 1 ]
+    [ "$(grep -c "redis-cli.*FLUSHALL" "$CALLS")" -eq 1 ]
     [ "$(grep -c "read_only" "$CALLS")" -eq 4 ]
 }
 
@@ -365,4 +369,44 @@ EOF
     [ "$status" -eq 0 ]
     [ "$output" = open ]
     exec 8>&-
+}
+
+@test "an open node whose Redis was stopped starts it again" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
+    NC_TEST_REDIS=stopped run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "systemctl start redis-server.service" "$CALLS"
+    grep -q "Redis did not answer on the node that takes writes: redis-server is started again" "$CALLS"
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "an open node with Redis up starts nothing" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
+    run "$GATE"
+    [ "$status" -eq 0 ]
+    run ! grep -q "systemctl start" "$CALLS"
+}
+
+@test "a node that becomes the writer starts a stopped Redis before the flush" {
+    NC_TEST_REDIS=stopped run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "systemctl start redis-server.service" "$CALLS"
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a Redis that does not start is logged and the site stays as it is" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
+    NC_TEST_REDIS=stopped NC_TEST_REDIS_START_FAILS=1 run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "redis-server did not start" "$CALLS"
+    rm -f "$NEXTCLOUD_OPEN"
+    NC_TEST_REDIS=stopped NC_TEST_REDIS_START_FAILS=1 run "$GATE"
+    [ "$status" -eq 1 ]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a closed node does not start Redis" {
+    NC_TEST_READ_ONLY=1 NC_TEST_REDIS=stopped run "$GATE"
+    [ "$status" -eq 0 ]
+    run ! grep -q "systemctl start redis" "$CALLS"
 }
