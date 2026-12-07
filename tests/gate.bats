@@ -67,6 +67,12 @@ EOF
     cat > "$STUBS/ip" <<EOF
 #!/bin/bash
 if [ "\$2" = monitor ]; then echo "Deleted 5: wg0 inet6 fd00::ffff:1/128"; echo "5: wg0 inet6 fd00::ffff:1/128"; exit 0; fi
+# NC_TEST_VIP_LEAVES: the VIP is here at the first look only
+if [ -n "\${NC_TEST_VIP_LEAVES:-}" ]; then
+    echo x >> "$SCRATCH/vip-looks"
+    [ "\$(wc -l < "$SCRATCH/vip-looks")" -eq 1 ] && echo "5: wg0    inet6 \$5/128 scope global"
+    exit 0
+fi
 [ -n "\${NC_TEST_VIP_HERE:-}" ] && echo "5: wg0    inet6 \$5/128 scope global"
 exit 0
 EOF
@@ -90,6 +96,7 @@ EOF
     export NEXTCLOUD_PAIR_CONFIG="$NC/config/keel-pair.config.php"
     export NEXTCLOUD_READY="$SCRATCH/ready" NEXTCLOUD_OPEN="$SCRATCH/run/open"
     export NEXTCLOUD_ROLE_FILE="$SCRATCH/role"
+    export NEXTCLOUD_GATE_LOCK="$SCRATCH/lock/gate.lock"
     : > "$NEXTCLOUD_READY"
 }
 
@@ -182,7 +189,10 @@ EOF
 @test "--watch runs one pass at the start and one at each address event" {
     run "$GATE" --watch
     [ "$status" -eq 0 ]
-    [ "$(grep -c "read_only" "$CALLS")" -eq 3 ]
+    # 3 passes: the first opens and looks twice (before and after the
+    # flush), the next two find the site open and look once each
+    [ "$(grep -c "redis-cli" "$CALLS")" -eq 1 ]
+    [ "$(grep -c "read_only" "$CALLS")" -eq 4 ]
 }
 
 @test "--state prints the answer and changes nothing" {
@@ -321,4 +331,38 @@ EOF
     NC_TEST_STORED_ID="oc'x" NC_TEST_STORED_SECRET=other run "$GATE"
     [ "$status" -eq 0 ]
     [ ! -e "$NEXTCLOUD_PAIR_CONFIG" ]
+}
+
+@test "a VIP that leaves during the pass keeps the site closed (the flush is not an open)" {
+    printf 'role=primary\nreplicates=database,files\nvip=fd00::ffff:1\n' > "$NEXTCLOUD_ROLE_FILE"
+    NC_TEST_VIP_LEAVES=1 run "$GATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+    grep -q "the state changed during the pass" "$CALLS"
+    [ "$(wc -l < "$SCRATCH/vip-looks")" -eq 2 ]
+}
+
+@test "a pass waits for the pass that holds the lock, and gives up after the wait" {
+    mkdir -p "$SCRATCH/lock"
+    exec 8> "$NEXTCLOUD_GATE_LOCK"
+    flock 8
+    NEXTCLOUD_GATE_LOCK_WAIT=1 run "$GATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"another pass of the gate"* ]]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+    flock -u 8
+    exec 8>&-
+    run "$GATE"
+    [ "$status" -eq 0 ]
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "--state takes no lock" {
+    mkdir -p "$SCRATCH/lock"
+    exec 8> "$NEXTCLOUD_GATE_LOCK"
+    flock 8
+    NEXTCLOUD_GATE_LOCK_WAIT=1 run "$GATE" --state
+    [ "$status" -eq 0 ]
+    [ "$output" = open ]
+    exec 8>&-
 }

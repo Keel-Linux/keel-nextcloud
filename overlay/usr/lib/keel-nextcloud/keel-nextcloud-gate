@@ -115,30 +115,56 @@ pair_follow() {
     logger -t keel-nextcloud "keel-pair.config.php now holds the secret, the salt and the instanceid of the database"
 }
 
-ready=no
-[[ -e "$NEXTCLOUD_READY" ]] && ready=yes
-role_text=$(cat "$NEXTCLOUD_ROLE_FILE" 2> /dev/null || true)
-read_only=$(mysql --batch --skip-column-names --execute='SELECT @@global.read_only' 2> /dev/null) \
-    || read_only=unknown
-vip=$(nextcloud_role_vip "$role_text")
-vip_here=no
-if [[ -n "$vip" ]] && [[ -n "$(ip -o address show to "$vip" 2> /dev/null)" ]]; then
-    vip_here=yes
-fi
-after=$(nextcloud_gate "$ready" "$role_text" "$read_only" "$vip_here")
-before=closed
-[[ -e "$NEXTCLOUD_OPEN" ]] && before=open
+# observe: the state of this node now, into ready, role_text, read_only,
+# vip_here and after (the answer of nextcloud_gate)
+observe() {
+    ready=no
+    [[ -e "$NEXTCLOUD_READY" ]] && ready=yes
+    role_text=$(cat "$NEXTCLOUD_ROLE_FILE" 2> /dev/null || true)
+    read_only=$(mysql --batch --skip-column-names --execute='SELECT @@global.read_only' 2> /dev/null) \
+        || read_only=unknown
+    vip=$(nextcloud_role_vip "$role_text")
+    vip_here=no
+    if [[ -n "$vip" ]] && [[ -n "$(ip -o address show to "$vip" 2> /dev/null)" ]]; then
+        vip_here=yes
+    fi
+    after=$(nextcloud_gate "$ready" "$role_text" "$read_only" "$vip_here")
+}
 
 if [[ "${1-}" == --state ]]; then
+    observe
     echo "$after"
     exit 0
 fi
+
+# One pass at a time. The timer and the watch both start passes, and a
+# pass can take seconds on a loaded node: a pass that saw the VIP here
+# could open the site after a later pass had closed it, when the VIP had
+# left (the failure campaign of 2026-12-07: both gates open for about 3 s
+# at an unplanned failover). With the lock the later pass runs after it
+# and closes again; the second look below closes even that window.
+NEXTCLOUD_GATE_LOCK="${NEXTCLOUD_GATE_LOCK:-/run/keel-nextcloud/gate.lock}"
+mkdir -p "$(dirname "$NEXTCLOUD_GATE_LOCK")"
+exec 9> "$NEXTCLOUD_GATE_LOCK" || fatal "cannot open the lock $NEXTCLOUD_GATE_LOCK"
+flock -w "${NEXTCLOUD_GATE_LOCK_WAIT:-60}" 9 \
+    || fatal "another pass of the gate held $NEXTCLOUD_GATE_LOCK for ${NEXTCLOUD_GATE_LOCK_WAIT:-60} s: this pass changes nothing"
+
+observe
+before=closed
+[[ -e "$NEXTCLOUD_OPEN" ]] && before=open
 
 case $(nextcloud_gate_action "$before" "$after") in
     flush-open)
         pair_follow
         answer=$(redis_cli FLUSHALL 2>&1) || fatal "Redis did not answer: the site stays closed"
         [[ "$answer" == OK ]] || fatal "Redis refused FLUSHALL ($answer): the site stays closed"
+        # The second look: the pair file, the reload and the flush take
+        # time, and the VIP or the role can leave meanwhile
+        observe
+        if [[ "$after" != open ]]; then
+            logger -t keel-nextcloud "the state changed during the pass: the site stays closed: read_only $read_only, VIP here $vip_here, $(grep -m1 "^role=" <<< "$role_text" || echo "no role file")"
+            exit 0
+        fi
         mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
         : > "$NEXTCLOUD_OPEN" || fatal "cannot write $NEXTCLOUD_OPEN"
         logger -t keel-nextcloud "the node takes writes: Redis emptied, the site is open"
