@@ -45,6 +45,14 @@ rm -rf "$tmp"
 grep -q "OC_Version = array(${NC_OC_VERSION//./,})" "$NCROOT/version.php" \
     || fatal "the unpacked tree is not Nextcloud $NC_OC_VERSION"
 
+# keel_durable (keel-nextcloud#17), an app of this layer: fsync() of each
+# written file before the answer. The overlay puts it in /usr/share,
+# because the unpack above replaces the code tree; it goes into apps/, the
+# read-only apps of the code, not custom_apps/, which is the web user's
+# and a replicated path. The first boot enables it.
+mv /usr/share/keel-nextcloud/apps/keel_durable "$NCROOT/apps/keel_durable"
+rmdir /usr/share/keel-nextcloud/apps /usr/share/keel-nextcloud 2> /dev/null || true
+
 # Ownership: the code is root's. The web user writes config/ and
 # custom_apps/ only, and the data directory outside the web root.
 chown -R root:root "$NCROOT"

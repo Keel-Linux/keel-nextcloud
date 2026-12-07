@@ -1,3 +1,26 @@
+keel-nextcloud-19.0 (10) keel; urgency=medium
+
+  * An upload that the site acknowledged is on the disk (issue 17). In case
+    C7 of the failure campaign of 2026-12-07 the 15 uploads of the last 27
+    s before a dead root file system were empty after the restart:
+    Nextcloud answered 201 before ext4 wrote the data. The new app
+    keel_durable of this layer listens for NodeWrittenEvent, which comes
+    in the request after each write of a file (a new or changed file, a
+    simple PUT after the rename of its .part file, the assembly of a
+    chunked upload), and calls fsync() on the file and on its directory
+    before the answer. On storage that is not local (an object store) it
+    does nothing. When the fsync() fails, the request fails, so the
+    client does not get 201 for data that is not on the disk.
+  * conf.d/main moves the app from /usr/share/keel-nextcloud/apps into
+    the apps of the code tree (read-only, not replicated). The first boot
+    enables it, also on a site that is already installed. The image check
+    finds it. docs/migrate-from-turnkey.md enables it after the import.
+  * tests/durable.bats: php -l of the app and a run of the sync when a php
+    binary is there (PHP_TEST_BIN). The runner host has no php-cli, so CI
+    skips these two tests.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 22:00:00 +0000
+
 keel-nextcloud-19.0 (9) keel; urgency=medium
 
   * A node whose root file system died answers 503, not 500 (issue 19).

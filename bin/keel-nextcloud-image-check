@@ -18,6 +18,7 @@ owner() { stat -c '%U:%G' "$1" 2> /dev/null; }
 [[ ! -e "$NCROOT/config/config.php" ]] || fail "the image carries a config.php"
 [[ ! -e "$NCROOT/config/keel-pair.config.php" ]] || fail "the image carries keel-pair.config.php"
 [[ ! -e "$NCROOT/config/CAN_INSTALL" ]] || fail "the image carries CAN_INSTALL"
+[[ -f "$NCROOT/apps/keel_durable/appinfo/info.xml" ]] || fail "the app keel_durable is not in $NCROOT/apps"
 for dir in "$NCROOT/config" "$NCROOT/custom_apps" "$ROOT/var/lib/nextcloud/data" "$ROOT/var/log/nextcloud"; do
     [[ -d "$dir" ]] || { fail "no directory $dir"; continue; }
     [[ $(owner "$dir") == "${WEB_OWNER:-www-data:www-data}" ]] || fail "$dir is not the web user's"

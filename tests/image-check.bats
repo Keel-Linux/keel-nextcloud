@@ -13,6 +13,8 @@ setup() {
     mkdir -p "$ROOT/var/www/nextcloud/config" "$ROOT/var/www/nextcloud/custom_apps" \
         "$ROOT/var/lib/nextcloud/data" "$ROOT/var/log/nextcloud"
     : > "$ROOT/var/www/nextcloud/version.php"
+    mkdir -p "$ROOT/var/www/nextcloud/apps/keel_durable/appinfo"
+    : > "$ROOT/var/www/nextcloud/apps/keel_durable/appinfo/info.xml"
     local file
     for file in /etc/nginx/keel-default.d/60-keel-nextcloud.conf \
             /etc/nginx/keel-front.d/60-keel-nextcloud.conf \
@@ -101,4 +103,11 @@ SH
     [ "$status" -eq 2 ]
     [[ "$output" == *"keel-nextcloud-cron.service is not in the image"* ]]
     [[ "$output" == *"keel-nextcloud-cron is not in the image"* ]]
+}
+
+@test "a tree with no app keel_durable fails" {
+    rm -r "$ROOT/var/www/nextcloud/apps/keel_durable"
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"keel_durable"* ]]
 }

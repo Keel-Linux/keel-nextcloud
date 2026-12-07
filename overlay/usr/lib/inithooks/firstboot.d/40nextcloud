@@ -264,5 +264,9 @@ OC_PASS="$APP_PASS" runuser --whitelist-environment=OC_PASS -u "$NEXTCLOUD_WEB_U
     || fatal "cannot set the password of '$admin_user'"
 node_config
 occ background:cron > /dev/null || fatal "cannot set the background jobs to cron"
+# keel_durable (keel-nextcloud#17): an acknowledged upload is on the disk.
+# Also on a site that was already installed, so a run after a failed one,
+# or a site loaded from another server, has it.
+occ app:enable keel_durable > /dev/null || fatal "cannot enable keel_durable"
 mark_ready
 echo "Nextcloud administrator '$admin_user' set from APP_PASS $(nextcloud_masked "$APP_PASS")"

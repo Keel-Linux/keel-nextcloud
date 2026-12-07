@@ -493,3 +493,16 @@ EOF
     [ "$status" -eq 1 ]
     [[ "$output" == *"cannot write $NEXTCLOUD_READY"* ]]
 }
+
+@test "the first boot enables keel_durable, also on a site that is already installed" {
+    run "$HOOK"
+    [ "$status" -eq 0 ]
+    grep -q "occ app:enable keel_durable" "$CALLS"
+    : > "$CALLS"; rm -f "$NEXTCLOUD_READY"
+    NC_TEST_INSTALLED=1 run "$HOOK"
+    [ "$status" -eq 0 ]
+    grep -q "occ app:enable keel_durable" "$CALLS"
+    NC_TEST_FAIL=app:enable run "$HOOK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"cannot enable keel_durable"* ]]
+}
