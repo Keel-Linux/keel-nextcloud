@@ -391,3 +391,24 @@ assert c["apps_paths"][1]["writable"] is True
     run nextcloud_masked "abcdef"
     [ "$output" = "(6 characters)" ]
 }
+
+@test "lease_slots names this 10 s slot and the next ones" {
+    run nextcloud_lease_slots 1765100009 3
+    [ "$status" -eq 0 ]
+    [ "$output" = $'176510000\n176510001\n176510002\n176510003' ]
+    run nextcloud_lease_slots 1765100010 0
+    [ "$output" = 176510001 ]
+    run nextcloud_lease_slots abc 3
+    [ "$status" -eq 1 ]
+}
+
+@test "lease_slots gives the slot that the regular expression of nginx takes from \$msec" {
+    # 60-keel-nextcloud.conf: if ($msec ~ "^(\d+)\d\.") { set $slot $1; }
+    local msec epoch nginx_slot
+    for msec in 1765100000.000 1765100009.999 1765100010.000 1765100019.500 9999999999.999; do
+        [[ "$msec" =~ ^([0-9]+)[0-9]\. ]]
+        nginx_slot=${BASH_REMATCH[1]}
+        epoch=${msec%.*}
+        [ "$(nextcloud_lease_slots "$epoch" 0)" = "$nginx_slot" ]
+    done
+}
