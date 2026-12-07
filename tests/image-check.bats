@@ -23,8 +23,11 @@ setup() {
             /etc/systemd/system/keel-nextcloud-cron.timer \
             /etc/systemd/system/keel-nextcloud-gate-watch.service \
             /etc/systemd/system/keel-nextcloud-cron.service \
+            /etc/systemd/system/keel-nextcloud-backup.service \
+            /etc/systemd/system/keel-nextcloud-backup.timer \
             /usr/lib/keel-nextcloud/keel-nextcloud-gate \
             /usr/lib/keel-nextcloud/keel-nextcloud-cron \
+            /usr/lib/keel-nextcloud/keel-nextcloud-backup \
             /usr/lib/inithooks/firstboot.d/40nextcloud \
             /usr/share/keel/appliances/nextcloud.yaml; do
         mkdir -p "$ROOT$(dirname "$file")"

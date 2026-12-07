@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   tests:
-    # tests/coverage.sh measures six shell files. The threshold is the
+    # tests/coverage.sh measures the shell files it names. The threshold is the
     # lowest of them (the gate, 95.35 percent) rounded down, and is only
     # ever raised (decision 0006); the project floor is 90. This job
     # produces the check "tests / coverage".
