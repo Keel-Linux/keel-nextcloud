@@ -25,7 +25,8 @@ What is in it
 ``overlay/usr/lib/inithooks/bin/nextcloud.py``                  the dialog of keel-init for the administrator password
 ``overlay/usr/lib/keel-nextcloud/keel-nextcloud-gate``          opens the site only on the writer, empties Redis first, follows an upgrade on a replica
 ``overlay/usr/lib/keel-nextcloud/keel-nextcloud-cron``          runs cron.php as the web user; a run that the loss of the write role cuts does not fail the unit
-``overlay/etc/systemd/system/keel-nextcloud-*``                 the gate watcher (each address event), the gate timer (5 s), the cron timer (5 min, only while the gate is open)
+``overlay/usr/lib/keel-nextcloud/keel-nextcloud-backup``        each day on the node that serves: the dump, then the data, custom_apps and config (``docs/backup.md``)
+``overlay/etc/systemd/system/keel-nextcloud-*``                 the gate watcher (each address event), the gate timer (5 s), the cron timer (5 min) and the backup timer (each day), both only while the gate is open
 ``overlay/etc/nginx/keel-default.d/60-keel-nextcloud.conf``     the route in the default site of keel-web
 ``overlay/etc/nginx/keel-front.d/60-keel-nextcloud.conf``       the sync clients past Anubis, the body limit
 ``overlay/etc/coreruleset/plugins/keel-nextcloud-before.conf``  WebDAV behind Coraza
@@ -41,6 +42,14 @@ Move from TurnKey Nextcloud
 ``docs/migrate-from-turnkey.md`` moves a TurnKey Linux Nextcloud server to
 a Keel Nextcloud node: the versions to cross, the database, the data
 directory, the apps and the values of ``config.php`` that must not change.
+
+Back up and restore
+-------------------
+
+``docs/backup.md``: the backup set of each day (the dump, then the data
+directory, ``custom_apps`` and the config) on the node that serves, the
+restore, and the set of the cloud modes once the files are in the object
+store (decision 0103).
 
 Tests
 -----

@@ -1,3 +1,31 @@
+keel-nextcloud-19.0 (8) keel; urgency=medium
+
+  * A backup of the site (issue 18). The only backup was the dump of keel
+    on the replica of a pair (database only); the data directory,
+    custom_apps and a standalone node had none. The new program
+    keel-nextcloud-backup makes one set each day
+    (keel-nextcloud-backup.timer, a random delay of up to 1 hour,
+    Persistent) on the node that serves (the open mark of the gate is the
+    condition), in /var/backups/keel-nextcloud/<time>: the dump of the
+    Nextcloud database (one transaction, zstd), then the data directory
+    and custom_apps (rsync, hard links to the last set for the files that
+    did not change), then config.php and keel-pair.config.php. The
+    directory has mode 0700 and the config files 0600.
+  * The order is the dump first, then the files, with no maintenance
+    mode: each row of the dump has its file, and occ files:scan --all
+    fixes the files that changed during the copy at the restore.
+  * Below 20 percent free space there is no set and the unit fails. The 7
+    newest complete sets stay; a partial set is removed at the next run.
+    /etc/default/keel-nextcloud-backup can change the directory, the
+    number of sets and the floor.
+  * docs/backup.md: the set, the copy to another machine, the restore,
+    and the set of the cloud modes once the files are in the object store
+    (decision 0103: the dump and a copy of the bucket with rclone; not
+    built).
+  * The image check finds the program and its units; tests/backup.bats.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 20:00:00 +0000
+
 keel-nextcloud-19.0 (7) keel; urgency=medium
 
   * A site moved from another server keeps its instanceid (issue 12). The

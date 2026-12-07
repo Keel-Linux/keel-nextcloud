@@ -99,8 +99,9 @@ nginx -t -c "$NGINX_TEST"
 rm -f "$NGINX_TEST"
 
 # The units of the overlay: the gate is started by the first boot, the
+# backup timer (each day) runs only on the node that serves, and the
 # cron timer runs only while the gate has opened the site
-systemctl enable keel-nextcloud-cron.timer
+systemctl enable keel-nextcloud-cron.timer keel-nextcloud-backup.timer
 
 # The manifest, validated along lnmp, web and core on this tree
 keel manifest validate nextcloud
