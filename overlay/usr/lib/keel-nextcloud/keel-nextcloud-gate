@@ -11,8 +11,9 @@
 # role=primary, and the VIP of the role file is on a local interface.
 #
 # When the node becomes the writer, keel-pair.config.php must hold the
-# secret and the salt of the database (the rows of keel_settings, which the
-# seed and the replication of MariaDB carry from the primary): a node of a
+# secret, the salt and the instanceid of the database (the rows of
+# keel_settings, which the seed and the replication of MariaDB carry from
+# the primary): a node of a
 # cloud pair made its own site at its first boot, before it joined. So the
 # gate writes those rows into the file, and reloads PHP-FPM for its
 # opcache, before it opens, and at each pass while the node is closed.
@@ -68,6 +69,22 @@ redis_pass() {
 }
 
 NEXTCLOUD_FPM_SERVICE="${NEXTCLOUD_FPM_SERVICE:-php8.4-fpm}"
+NEXTCLOUD_REDIS_SERVICE="${NEXTCLOUD_REDIS_SERVICE:-redis-server}"
+
+# redis_ensure: on the node that takes writes, Redis must answer: with no
+# Redis every page answers 500 and every DAV request 503 (the failure
+# campaign of 2026-12-07: a stopped Redis stayed stopped, because no
+# monitor ran on the node). systemd starts a Redis that crashed
+# (Restart=always), but not one that was stopped. Fails when Redis does
+# not start.
+redis_ensure() {
+    [[ "$(redis_cli PING 2> /dev/null)" == PONG ]] && return 0
+    if ! systemctl start "$NEXTCLOUD_REDIS_SERVICE.service"; then
+        logger -t keel-nextcloud "Redis does not answer on the node that takes writes, and $NEXTCLOUD_REDIS_SERVICE did not start"
+        return 1
+    fi
+    logger -t keel-nextcloud "Redis did not answer on the node that takes writes: $NEXTCLOUD_REDIS_SERVICE is started again"
+}
 
 # config_value KEY: the value of KEY in config.php, read as the web user.
 # The PHP code is in single quotes on purpose (SC2016).
@@ -84,52 +101,87 @@ stored() {
     mysql --batch --skip-column-names --execute="$query" 2> /dev/null || true
 }
 
-# pair_follow: keel-pair.config.php gets the secret and the salt of the
-# database when it holds other values. No row (or a value that is not
-# usable) leaves the file as it is.
+# pair_follow: keel-pair.config.php gets the secret, the salt and the
+# instanceid of the database when it holds other values. The instanceid is
+# the row nextcloud_instanceid when there is one (a site moved from another
+# server keeps its own, keel-nextcloud#12), else the one made from the
+# secret. No row (or a value that is not usable) leaves the file as it is.
 # shellcheck disable=SC2016
 pair_follow() {
-    local db secret salt held why
+    local db secret salt instance held why
     db=$(config_value dbname)
     [[ $db =~ $NEXTCLOUD_IDENT_RE ]] || return 0
     secret=$(stored "$db" nextcloud_secret)
     salt=$(stored "$db" nextcloud_passwordsalt)
     nextcloud_value_ok "$secret" && nextcloud_value_ok "$salt" || return 0
-    held=$(php -r '$CONFIG = []; include $argv[1]; echo ($CONFIG["secret"] ?? ""), "\n", ($CONFIG["passwordsalt"] ?? ""), "\n";' \
+    instance=$(stored "$db" nextcloud_instanceid)
+    if [[ -n "$instance" ]]; then
+        nextcloud_instance_id_ok "$instance" || return 0
+    else
+        instance=$(nextcloud_instance_id "$secret") || return 0
+    fi
+    held=$(php -r '$CONFIG = []; include $argv[1]; echo ($CONFIG["secret"] ?? ""), "\n", ($CONFIG["passwordsalt"] ?? ""), "\n", ($CONFIG["instanceid"] ?? ""), "\n";' \
         "$NEXTCLOUD_PAIR_CONFIG" 2> /dev/null)
-    [[ "$held" != "$secret"$'\n'"$salt" ]] || return 0
-    why=$(nextcloud_pair_config_php "$secret" "$salt" "$(redis_pass)" \
+    [[ "$held" != "$secret"$'\n'"$salt"$'\n'"$instance" ]] || return 0
+    why=$(nextcloud_pair_config_php "$secret" "$salt" "$(redis_pass)" "$instance" \
         | nextcloud_write_file "$NEXTCLOUD_PAIR_CONFIG" "root:$NEXTCLOUD_WEB_USER" 0640) \
         || fatal "$why: the site stays closed"
     systemctl reload "$NEXTCLOUD_FPM_SERVICE.service" \
         || fatal "$NEXTCLOUD_FPM_SERVICE did not reload: the site stays closed"
-    logger -t keel-nextcloud "keel-pair.config.php now holds the secret and the salt of the database"
+    logger -t keel-nextcloud "keel-pair.config.php now holds the secret, the salt and the instanceid of the database"
 }
 
-ready=no
-[[ -e "$NEXTCLOUD_READY" ]] && ready=yes
-role_text=$(cat "$NEXTCLOUD_ROLE_FILE" 2> /dev/null || true)
-read_only=$(mysql --batch --skip-column-names --execute='SELECT @@global.read_only' 2> /dev/null) \
-    || read_only=unknown
-vip=$(nextcloud_role_vip "$role_text")
-vip_here=no
-if [[ -n "$vip" ]] && [[ -n "$(ip -o address show to "$vip" 2> /dev/null)" ]]; then
-    vip_here=yes
-fi
-after=$(nextcloud_gate "$ready" "$role_text" "$read_only" "$vip_here")
-before=closed
-[[ -e "$NEXTCLOUD_OPEN" ]] && before=open
+# observe: the state of this node now, into ready, role_text, read_only,
+# vip_here and after (the answer of nextcloud_gate)
+observe() {
+    ready=no
+    [[ -e "$NEXTCLOUD_READY" ]] && ready=yes
+    role_text=$(cat "$NEXTCLOUD_ROLE_FILE" 2> /dev/null || true)
+    read_only=$(mysql --batch --skip-column-names --execute='SELECT @@global.read_only' 2> /dev/null) \
+        || read_only=unknown
+    vip=$(nextcloud_role_vip "$role_text")
+    vip_here=no
+    if [[ -n "$vip" ]] && [[ -n "$(ip -o address show to "$vip" 2> /dev/null)" ]]; then
+        vip_here=yes
+    fi
+    after=$(nextcloud_gate "$ready" "$role_text" "$read_only" "$vip_here")
+}
 
 if [[ "${1-}" == --state ]]; then
+    observe
     echo "$after"
     exit 0
 fi
 
+# One pass at a time. The timer and the watch both start passes, and a
+# pass can take seconds on a loaded node: a pass that saw the VIP here
+# could open the site after a later pass had closed it, when the VIP had
+# left (the failure campaign of 2026-12-07: both gates open for about 3 s
+# at an unplanned failover). With the lock the later pass runs after it
+# and closes again; the second look below closes even that window.
+NEXTCLOUD_GATE_LOCK="${NEXTCLOUD_GATE_LOCK:-/run/keel-nextcloud/gate.lock}"
+mkdir -p "$(dirname "$NEXTCLOUD_GATE_LOCK")"
+exec 9> "$NEXTCLOUD_GATE_LOCK" || fatal "cannot open the lock $NEXTCLOUD_GATE_LOCK"
+flock -w "${NEXTCLOUD_GATE_LOCK_WAIT:-60}" 9 \
+    || fatal "another pass of the gate held $NEXTCLOUD_GATE_LOCK for ${NEXTCLOUD_GATE_LOCK_WAIT:-60} s: this pass changes nothing"
+
+observe
+before=closed
+[[ -e "$NEXTCLOUD_OPEN" ]] && before=open
+
 case $(nextcloud_gate_action "$before" "$after") in
     flush-open)
         pair_follow
+        redis_ensure || fatal "$NEXTCLOUD_REDIS_SERVICE did not start: the site stays closed"
         answer=$(redis_cli FLUSHALL 2>&1) || fatal "Redis did not answer: the site stays closed"
         [[ "$answer" == OK ]] || fatal "Redis refused FLUSHALL ($answer): the site stays closed"
+        # The second look: the pair file, the reload and the flush take
+        # time, and the VIP or the role can leave meanwhile
+        observe
+        if [[ "$after" != open ]]; then
+            logger -t keel-nextcloud "the state changed during the pass: the site stays closed: read_only $read_only, VIP here $vip_here, $(grep -m1 "^role=" <<< "$role_text" || echo "no role file")"
+            exit 0
+        fi
         mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
         : > "$NEXTCLOUD_OPEN" || fatal "cannot write $NEXTCLOUD_OPEN"
         logger -t keel-nextcloud "the node takes writes: Redis emptied, the site is open"
@@ -137,6 +189,9 @@ case $(nextcloud_gate_action "$before" "$after") in
     close)
         rm -f "$NEXTCLOUD_OPEN"
         logger -t keel-nextcloud "the site is closed: read_only $read_only, VIP here $vip_here, $(grep -m1 "^role=" <<< "$role_text" || echo "no role file")"
+        ;;
+    none)
+        [[ "$after" != open ]] || redis_ensure || true
         ;;
 esac
 

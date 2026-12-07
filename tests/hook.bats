@@ -66,6 +66,7 @@ case "\$*" in
     *"CREATE USER"*) [ -n "\${NC_TEST_ACCOUNT_FAILS:-}" ] && exit 1 ;;
     *keel_settings*nextcloud_secret*) echo "\${NC_TEST_STORED_SECRET:-}" ;;
     *keel_settings*nextcloud_passwordsalt*) echo "\${NC_TEST_STORED_SALT:-}" ;;
+    *keel_settings*nextcloud_instanceid*) echo "\${NC_TEST_STORED_ID:-}" ;;
     *--execute*) ;;
     *) cat >> "$SCRATCH/stored.sql"; [ -n "\${NC_TEST_STORE_FAILS:-}" ] && exit 1 ;;
 esac
@@ -214,6 +215,25 @@ _conf() {
     grep -q "'secret' => 'stored-secret'" "$NEXTCLOUD_PAIR_CONFIG"
     grep -q "'passwordsalt' => 'stored-salt'" "$NEXTCLOUD_PAIR_CONFIG"
     [ "$(grep -c "openssl rand -hex 32" "$CALLS")" -eq 2 ]
+}
+
+@test "a stored instanceid goes into the pair file (keel-nextcloud#12)" {
+    NC_TEST_STORED_SECRET=stored-secret NC_TEST_STORED_SALT=stored-salt NC_TEST_STORED_ID=5f3a9c0e1b2d4 run "$HOOK"
+    [ "$status" -eq 0 ]
+    grep -q "'instanceid' => '5f3a9c0e1b2d4'" "$NEXTCLOUD_PAIR_CONFIG"
+}
+
+@test "with no stored instanceid the pair file has the one of the secret" {
+    NC_TEST_STORED_SECRET=stored-secret NC_TEST_STORED_SALT=stored-salt run "$HOOK"
+    [ "$status" -eq 0 ]
+    grep -q "'instanceid' => 'oc$(printf %s stored-secret | sha256sum | cut -c1-10)'" "$NEXTCLOUD_PAIR_CONFIG"
+}
+
+@test "a stored instanceid that is not letters and digits is fatal" {
+    NC_TEST_STORED_ID="oc'x" run "$HOOK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"nextcloud_instanceid"* ]]
+    [ ! -e "$NEXTCLOUD_PAIR_CONFIG" ]
 }
 
 @test "a declared value wins over the stored row" {

@@ -63,6 +63,12 @@ NEXTCLOUD_IDENT_RE='^[A-Za-z_][A-Za-z0-9_]*$'
 # base64. "openssl rand -hex" gives a subset.
 NEXTCLOUD_VALUE_RE='^[A-Za-z0-9._~+/=-]+$'
 NEXTCLOUD_SETTINGS_TABLE="${NEXTCLOUD_SETTINGS_TABLE:-keel_settings}"
+# An instanceid that a site brings from another server (the optional row
+# nextcloud_instanceid of keel_settings): letters and digits only, because
+# it goes into a PHP string, an SQL string, the name of the directory
+# appdata_<instanceid> and the name of the session cookie. Nextcloud makes
+# "oc" and 10 letters and digits; older servers made 13 hexadecimal digits.
+NEXTCLOUD_INSTANCEID_RE='^[A-Za-z0-9]{1,32}$'
 NEXTCLOUD_DOMAIN_RE='^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$'
 
 # nextcloud_first_value VALUE...: the first argument that is set and is not
@@ -191,12 +197,19 @@ nextcloud_write_file() {
 
 # nextcloud_instance_id SECRET: the instanceid of the pair, made from the
 # secret of the pair, so both nodes get the same one with no copy. The name of
-# the directory appdata_<instanceid> in the data directory follows it.
+# the directory appdata_<instanceid> in the data directory follows it. A site
+# moved from another server keeps its own instanceid instead: the row
+# nextcloud_instanceid of keel_settings (keel-nextcloud#12).
 nextcloud_instance_id() {
     local secret=${1-} digest
     [[ -n "$secret" ]] || return 1
     digest=$(printf '%s' "$secret" | sha256sum) || return 1
     printf 'oc%s\n' "${digest:0:10}"
+}
+
+# nextcloud_instance_id_ok VALUE: true when VALUE can be an instanceid
+nextcloud_instance_id_ok() {
+    [[ ${1-} =~ $NEXTCLOUD_INSTANCEID_RE ]]
 }
 
 # nextcloud_php_quote VALUE: VALUE as a PHP string in single quotes
@@ -207,13 +220,19 @@ nextcloud_php_quote() {
     printf "'%s'" "$value"
 }
 
-# nextcloud_pair_config_php SECRET SALT REDIS_PASS: the file
+# nextcloud_pair_config_php SECRET SALT REDIS_PASS [INSTANCEID]: the file
 # keel-pair.config.php. Its secret, salt and instanceid are the same on both
-# nodes of a pair; the Redis password is the one of the node.
+# nodes of a pair; the Redis password is the one of the node. With no
+# INSTANCEID (or an empty one), the instanceid is made from the secret; an
+# INSTANCEID that is not letters and digits fails.
 nextcloud_pair_config_php() {
-    local secret=${1-} salt=${2-} redis_pass=${3-} instance
+    local secret=${1-} salt=${2-} redis_pass=${3-} instance=${4-}
     [[ -n "$secret" && -n "$salt" && -n "$redis_pass" ]] || return 1
-    instance=$(nextcloud_instance_id "$secret") || return 1
+    if [[ -n "$instance" ]]; then
+        nextcloud_instance_id_ok "$instance" || return 1
+    else
+        instance=$(nextcloud_instance_id "$secret") || return 1
+    fi
     cat <<EOF
 <?php
 // keel-nextcloud: the values both nodes of a pair hold (decision 0087).

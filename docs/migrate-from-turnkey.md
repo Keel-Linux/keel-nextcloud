@@ -27,14 +27,18 @@ handbook.
 | `secret`, `passwordsalt`, `instanceid` | in `config.php` | in `config/keel-pair.config.php`, which wins over `config.php` |
 
 The last line is the important one. The first boot and the gate of Keel
-write `keel-pair.config.php` from the rows `nextcloud_secret` and
-`nextcloud_passwordsalt` of the table `keel_settings` in the Nextcloud
-database. Keel makes the `instanceid` from the secret:
-`oc` and the first 10 hexadecimal characters of the SHA-256 of the secret.
-Thus the `instanceid` of the source does not move, and the directory
-`appdata_<instanceid>` gets the new name (part 4, step 8). In the test,
-the avatars, the theming images and the previews in that directory worked
-after the new name.
+write `keel-pair.config.php` from the rows `nextcloud_secret`,
+`nextcloud_passwordsalt` and `nextcloud_instanceid` of the table
+`keel_settings` in the Nextcloud database. The row `nextcloud_instanceid`
+is optional. With the row, the site keeps the `instanceid` of the source:
+the directory `appdata_<instanceid>` keeps its name, and the session
+cookies of the source stay valid (part 4, step 5). With no row, Keel makes
+the `instanceid` from the secret: `oc` and the first 10 hexadecimal
+characters of the SHA-256 of the secret. That is what a new Keel site
+does. The row needs keel-nextcloud image revision 7 or later
+(keel-nextcloud issue 12). On an older image, give the directory
+`appdata_<instanceid>` the name of the Keel `instanceid` instead (see
+"Images before revision 7").
 
 ## Versions: one major at a time
 
@@ -83,7 +87,7 @@ the move.
    "Server-side encryption" below.
 5. Write down the values in `config.php` that you set yourself, for example
    `mail_*`, `default_phone_region`, `default_language`,
-   `trusted_proxies`. You set these again on Keel (step 18).
+   `trusted_proxies`. You set these again on Keel (see "What does not move").
 
 On TurnKey there is no `sudo`. Run `occ` as the web user:
 
@@ -154,11 +158,13 @@ maintenance mode, put back the cron file and start Apache.
 1. Make the node from the Keel Nextcloud template or ISO, with an instance
    description in the simple mode (`keel/instance.example.yaml`). Set
    `app.domain` to the name of the source.
-   On Proxmox, give the container a DNS domain
-   (`pct set ID --searchdomain example.org`) when the description declares
-   `instance.fqdn`. Proxmox writes `/etc/hosts` at each start of the
-   container. With no DNS domain, the name has no domain after a reboot,
-   and `keel diff` says `instance.fqdn: unknown` (exit 13).
+   On Proxmox with keel 0.23.127 or older, give the container a DNS
+   domain (`pct set ID --searchdomain example.org`) when the description
+   declares `instance.fqdn`. Proxmox writes its block of `/etc/hosts` at
+   each start of the container, and these versions of keel write the
+   name into that block. With no DNS domain, the name has no domain after
+   a reboot, and `keel diff` says `instance.fqdn: unknown` (exit 13).
+   keel 0.23.128 writes the name before the block (keel issue 362).
 2. Let the first boot finish. The administrator of the new site is
    temporary: the database of the source replaces it.
 3. Run `keel spec apply --system` 2 times. The second run must say
@@ -197,14 +203,17 @@ Then set `tls.acme.enabled: true`, `tls.acme.domains` and
    mysql -e 'GRANT ALL PRIVILEGES ON nextcloud.* TO `www-data`@localhost'
    ```
 
-5. Put the secret and the salt of the source into `keel_settings`. The
-   `DROP DATABASE` removed the table of the first boot. Give the
-   statements to `mysql` on its standard input, not as an argument:
+5. Put the secret, the salt and the `instanceid` of the source into
+   `keel_settings`. The `DROP DATABASE` removed the table of the first
+   boot. The `instanceid` must have only the characters `A-Z a-z 0-9`, at
+   most 32. The values that Nextcloud makes have only these characters.
+   Give the statements to `mysql` on its standard input, not as an
+   argument:
 
    ```sql
    CREATE TABLE IF NOT EXISTS keel_settings (name VARCHAR(64) NOT NULL PRIMARY KEY, value TEXT NOT NULL) CHARACTER SET ascii;
-   INSERT INTO keel_settings (name, value) VALUES ('nextcloud_secret', 'SECRET'), ('nextcloud_passwordsalt', 'SALT')
-     ON DUPLICATE KEY UPDATE value = VALUES(value);
+   INSERT INTO keel_settings (name, value) VALUES ('nextcloud_secret', 'SECRET'), ('nextcloud_passwordsalt', 'SALT'),
+     ('nextcloud_instanceid', 'INSTANCEID') ON DUPLICATE KEY UPDATE value = VALUES(value);
    ```
 
 6. Give the root storage the new path of the data directory:
@@ -220,35 +229,27 @@ Then set `tls.acme.enabled: true`, `tls.acme.domains` and
    tar -C /var/lib/nextcloud/data -xf data.tar
    ```
 
-8. Give the directory `appdata_<instanceid of the source>` the name of the
-   Keel `instanceid`. The Keel `instanceid` is `oc` and the first 10
-   characters of the SHA-256 of the secret. With the secret in the
-   variable `SECRET` and the source `instanceid` in `OLD_ID`:
-
-   ```sh
-   NEW_ID=oc$(printf '%s' "$SECRET" | sha256sum | cut -c1-10)
-   mv "/var/lib/nextcloud/data/appdata_$OLD_ID" "/var/lib/nextcloud/data/appdata_$NEW_ID"
-   ```
-9. Give the data directory to the web user:
+8. Give the data directory to the web user:
    `chown -R www-data:www-data /var/lib/nextcloud/data`.
-10. Unpack the apps of the app store into `/var/www/nextcloud/custom_apps`
+9. Unpack the apps of the app store into `/var/www/nextcloud/custom_apps`
     and give them to `www-data`. Do not put them into `apps/`.
-11. Set the version of the source in `config.php`, so that Nextcloud sees
+10. Set the version of the source in `config.php`, so that Nextcloud sees
     that the database needs the upgrade:
     `keel-occ config:system:set version --value=SOURCE_VERSION`.
-12. Write `keel-pair.config.php` with the secret and the salt of the
-    source, before the upgrade. Keep the Redis password that is in the
-    file. With the variables `SECRET` and `SALT`:
+11. Write `keel-pair.config.php` with the secret, the salt and the
+    `instanceid` of the source, before the upgrade. Keep the Redis password
+    that is in the file. With the variables `SECRET`, `SALT` and `OLD_ID`
+    (the `instanceid` of the source):
 
     ```sh
     . /usr/lib/inithooks/lib/nextcloud.sh
     REDIS_PASS=$(php -r '$CONFIG=[]; include $argv[1]; echo $CONFIG["redis"]["password"];' /var/www/nextcloud/config/keel-pair.config.php)
-    nextcloud_pair_config_php "$SECRET" "$SALT" "$REDIS_PASS" \
+    nextcloud_pair_config_php "$SECRET" "$SALT" "$REDIS_PASS" "$OLD_ID" \
         | nextcloud_write_file /var/www/nextcloud/config/keel-pair.config.php root:www-data 0640
     unset REDIS_PASS
     systemctl reload php8.4-fpm
     ```
-13. Run the upgrade and the repairs:
+12. Run the upgrade and the repairs:
 
     ```sh
     keel-occ upgrade
@@ -264,7 +265,7 @@ Then set `tls.acme.enabled: true`, `tls.acme.domains` and
     keel-occ maintenance:data-fingerprint
     ```
 
-14. Start the gate and the cron again:
+13. Start the gate and the cron again:
 
     ```sh
     systemctl start keel-nextcloud-gate.timer keel-nextcloud-gate-watch.service keel-nextcloud-cron.timer
@@ -273,9 +274,9 @@ Then set `tls.acme.enabled: true`, `tls.acme.domains` and
     The gate empties Redis and opens the site
     (`/run/keel-nextcloud/open`). Before it opens, it compares
     `keel-pair.config.php` with the rows of `keel_settings`. After steps 5
-    and 12 they are the same, so the gate changes nothing. If they are not
+    and 11 they are the same, so the gate changes nothing. If they are not
     the same, the gate writes the rows into the file and logs
-    `keel-pair.config.php now holds the secret and the salt of the database`.
+    `keel-pair.config.php now holds the secret, the salt and the instanceid of the database`.
 
 ## Part 5: checks
 
@@ -305,11 +306,34 @@ description says the truth.
 - `config.php` of the source. Keel keeps its own file. Do not copy the
   keys `dbtype`, `dbhost`, `dbname`, `dbuser`, `dbpassword`, `redis`,
   `memcache.*`, `apps_paths`, `datadirectory`, `logfile`, `log_type`,
-  `version` or `instanceid`. Set the other keys that you wrote down with
+  `version` or `instanceid` (the `instanceid` moves through
+  `keel_settings`, part 4, step 5). Set the other keys that you wrote down with
   `keel-occ config:system:set`.
 - The Apache configuration. The nginx route of Keel serves Nextcloud.
 - The cron file of TurnKey. `keel-nextcloud-cron.timer` runs `cron.php`.
 - The log of Nextcloud. Keel writes a new one in `/var/log/nextcloud`.
+
+## Images before revision 7
+
+The first boot and the gate of an image before keel-nextcloud revision 7
+do not read the row `nextcloud_instanceid`. They write the `instanceid`
+that they make from the secret. On such an image, do part 4 with these
+changes, as in the test of 2026-12-06:
+
+- Step 5: do not insert the row `nextcloud_instanceid`.
+- After step 7: give the directory `appdata_<instanceid of the source>`
+  the name of the Keel `instanceid`. With the secret in the variable
+  `SECRET` and the source `instanceid` in `OLD_ID`:
+
+  ```sh
+  NEW_ID=oc$(printf '%s' "$SECRET" | sha256sum | cut -c1-10)
+  mv "/var/lib/nextcloud/data/appdata_$OLD_ID" "/var/lib/nextcloud/data/appdata_$NEW_ID"
+  ```
+
+- Step 11: call `nextcloud_pair_config_php` with no fourth argument.
+
+The session cookies of the source are not valid after the move: each user
+logs in again.
 
 ## Server-side encryption
 

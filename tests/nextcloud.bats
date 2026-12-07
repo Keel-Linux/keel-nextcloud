@@ -206,6 +206,34 @@ setup() {
     [ "$status" -eq 1 ]
 }
 
+@test "pair_config_php keeps a given instanceid (keel-nextcloud#12)" {
+    nextcloud_pair_config_php "secret" "salt" "redis" "ocsrc12345ab" > "$SCRATCH/pair.php"
+    grep -q "'instanceid' => 'ocsrc12345ab'" "$SCRATCH/pair.php"
+    nextcloud_pair_config_php "secret" "salt" "redis" "5f3a9c0e1b2d4" > "$SCRATCH/pair.php"
+    grep -q "'instanceid' => '5f3a9c0e1b2d4'" "$SCRATCH/pair.php"
+}
+
+@test "pair_config_php with an empty instanceid makes it from the secret" {
+    nextcloud_pair_config_php "secret" "salt" "redis" "" > "$SCRATCH/pair.php"
+    grep -q "'instanceid' => '$(nextcloud_instance_id secret)'" "$SCRATCH/pair.php"
+}
+
+@test "pair_config_php refuses an instanceid that is not letters and digits" {
+    for bad in "oc'x" "a/b" "oc 1" "../x" "$(printf 'x%.0s' {1..33})"; do
+        run nextcloud_pair_config_php "secret" "salt" "redis" "$bad"
+        [ "$status" -eq 1 ]
+    done
+}
+
+@test "instance_id_ok takes letters and digits, 1 to 32" {
+    nextcloud_instance_id_ok ocabc123
+    nextcloud_instance_id_ok 5f3a9c0e1b2d4
+    run nextcloud_instance_id_ok ""
+    [ "$status" -eq 1 ]
+    run nextcloud_instance_id_ok "oc-1"
+    [ "$status" -eq 1 ]
+}
+
 @test "node_config_json lists the domain and the addresses, IPv6 in brackets" {
     run nextcloud_node_config_json cloud.example.org 2804:db8::1 "" 10.0.0.5
     [ "$status" -eq 0 ]

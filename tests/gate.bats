@@ -27,14 +27,17 @@ case "\$*" in
     *oc_migrations*) [ "\${NC_TEST_ROWS:-1}" = fail ] && exit 1; echo "\${NC_TEST_ROWS:-1}" ;;
     *keel_settings*nextcloud_secret*) echo "\${NC_TEST_STORED_SECRET-pair-secret}" ;;
     *keel_settings*nextcloud_passwordsalt*) echo "\${NC_TEST_STORED_SALT-pair-salt}" ;;
+    *keel_settings*nextcloud_instanceid*) echo "\${NC_TEST_STORED_ID-}" ;;
 esac
 EOF
     cat > "$STUBS/redis-cli" <<EOF
 #!/bin/bash
 echo "redis-cli \$* auth=\${REDISCLI_AUTH:-none}" >> "$CALLS"
+# stopped: down until "systemctl start redis-server.service" ran
+if [ "\${NC_TEST_REDIS:-ok}" = stopped ] && [ ! -e "$SCRATCH/redis-started" ]; then echo "Could not connect"; exit 1; fi
 [ "\${NC_TEST_REDIS:-ok}" = down ] && { echo "Could not connect"; exit 1; }
 [ "\${NC_TEST_REDIS:-ok}" = refuse ] && { echo "NOPERM"; exit 0; }
-echo OK
+case "\$*" in *PING) echo PONG ;; *) echo OK ;; esac
 EOF
     # php -r CODE FILE [KEY]: the stub answers what the gate asks of
     # config.php and of the pair file
@@ -42,7 +45,8 @@ EOF
 #!/bin/bash
 if [ "\$1" = -r ]; then
     case "\$*" in
-        *passwordsalt*) printf '%s\\n%s\\n' "\${NC_TEST_PAIR_SECRET:-pair-secret}" "\${NC_TEST_PAIR_SALT:-pair-salt}" ;;
+        *passwordsalt*) printf '%s\\n%s\\n%s\\n' "\${NC_TEST_PAIR_SECRET:-pair-secret}" "\${NC_TEST_PAIR_SALT:-pair-salt}" \\
+            "\${NC_TEST_PAIR_ID:-oc\$(printf %s "\${NC_TEST_PAIR_SECRET:-pair-secret}" | sha256sum | cut -c1-10)}" ;;
         *redis*) echo redis-pass ;;
         *version*) echo "\${NC_TEST_CONFIG_VERSION:-35.0.2.2}" ;;
         *dbname*) echo "\${NC_TEST_DB_NAME:-nextcloud}" ;;
@@ -65,12 +69,20 @@ EOF
     cat > "$STUBS/ip" <<EOF
 #!/bin/bash
 if [ "\$2" = monitor ]; then echo "Deleted 5: wg0 inet6 fd00::ffff:1/128"; echo "5: wg0 inet6 fd00::ffff:1/128"; exit 0; fi
+# NC_TEST_VIP_LEAVES: the VIP is here at the first look only
+if [ -n "\${NC_TEST_VIP_LEAVES:-}" ]; then
+    echo x >> "$SCRATCH/vip-looks"
+    [ "\$(wc -l < "$SCRATCH/vip-looks")" -eq 1 ] && echo "5: wg0    inet6 \$5/128 scope global"
+    exit 0
+fi
 [ -n "\${NC_TEST_VIP_HERE:-}" ] && echo "5: wg0    inet6 \$5/128 scope global"
 exit 0
 EOF
     cat > "$STUBS/systemctl" <<EOF
 #!/bin/bash
 echo "systemctl \$*" >> "$CALLS"
+[ "\$*" = "start redis-server.service" ] && [ -z "\${NC_TEST_REDIS_START_FAILS:-}" ] && : > "$SCRATCH/redis-started"
+[ "\$*" = "start redis-server.service" ] && [ -n "\${NC_TEST_REDIS_START_FAILS:-}" ] && exit 1
 [ -z "\${NC_TEST_RELOAD_FAILS:-}" ]
 EOF
     cat > "$STUBS/chown" <<EOF
@@ -88,6 +100,7 @@ EOF
     export NEXTCLOUD_PAIR_CONFIG="$NC/config/keel-pair.config.php"
     export NEXTCLOUD_READY="$SCRATCH/ready" NEXTCLOUD_OPEN="$SCRATCH/run/open"
     export NEXTCLOUD_ROLE_FILE="$SCRATCH/role"
+    export NEXTCLOUD_GATE_LOCK="$SCRATCH/lock/gate.lock"
     : > "$NEXTCLOUD_READY"
 }
 
@@ -101,7 +114,7 @@ EOF
 
 @test "an open writable node changes nothing" {
     mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
-    : > "$NEXTCLOUD_OPEN"
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
     run "$GATE"
     [ "$status" -eq 0 ]
     run ! grep -q FLUSHALL "$CALLS"
@@ -110,7 +123,7 @@ EOF
 
 @test "a node whose database became read-only closes" {
     mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
-    : > "$NEXTCLOUD_OPEN"
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
     NC_TEST_READ_ONLY=1 run "$GATE"
     [ "$status" -eq 0 ]
     [ ! -e "$NEXTCLOUD_OPEN" ]
@@ -135,7 +148,7 @@ EOF
 
 @test "a database that does not answer closes the site and follows nothing" {
     mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
-    : > "$NEXTCLOUD_OPEN"
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
     NC_TEST_READ_ONLY=fail run "$GATE"
     [ "$status" -eq 0 ]
     [ ! -e "$NEXTCLOUD_OPEN" ]
@@ -180,7 +193,10 @@ EOF
 @test "--watch runs one pass at the start and one at each address event" {
     run "$GATE" --watch
     [ "$status" -eq 0 ]
-    [ "$(grep -c "read_only" "$CALLS")" -eq 3 ]
+    # 3 passes: the first opens and looks twice (before and after the
+    # flush), the next two find the site open and look once each
+    [ "$(grep -c "redis-cli.*FLUSHALL" "$CALLS")" -eq 1 ]
+    [ "$(grep -c "read_only" "$CALLS")" -eq 4 ]
 }
 
 @test "--state prints the answer and changes nothing" {
@@ -243,7 +259,7 @@ EOF
     [ "$(stat -c %a "$NEXTCLOUD_PAIR_CONFIG")" = 640 ]
     grep -q "chown root:www-data" "$CALLS"
     grep -q "systemctl reload php8.4-fpm.service" "$CALLS"
-    grep -q "keel-pair.config.php now holds the secret and the salt of the database" "$CALLS"
+    grep -q "keel-pair.config.php now holds the secret, the salt and the instanceid of the database" "$CALLS"
     [ -e "$NEXTCLOUD_OPEN" ]
 }
 
@@ -290,4 +306,107 @@ EOF
     [ "$status" -eq 0 ]
     grep -q "'secret' => 'primary-secret'" "$NEXTCLOUD_PAIR_CONFIG"
     [ ! -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a stored instanceid goes into the pair file (keel-nextcloud#12)" {
+    NC_TEST_STORED_ID=ocsrc12345ab run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "'instanceid' => 'ocsrc12345ab'" "$NEXTCLOUD_PAIR_CONFIG"
+    grep -q "'secret' => 'pair-secret'" "$NEXTCLOUD_PAIR_CONFIG"
+    grep -q "systemctl reload php8.4-fpm.service" "$CALLS"
+    grep -q "keel-pair.config.php now holds the secret, the salt and the instanceid of the database" "$CALLS"
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a pair file that holds the stored instanceid is left alone" {
+    NC_TEST_STORED_ID=ocsrc12345ab NC_TEST_PAIR_ID=ocsrc12345ab run "$GATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$NEXTCLOUD_PAIR_CONFIG" ]
+    run ! grep -q "systemctl reload" "$CALLS"
+}
+
+@test "with no stored instanceid, a pair file with another one gets the one of the secret" {
+    NC_TEST_PAIR_ID=ocother run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "'instanceid' => 'oc$(printf %s pair-secret | sha256sum | cut -c1-10)'" "$NEXTCLOUD_PAIR_CONFIG"
+}
+
+@test "a stored instanceid that is not letters and digits leaves the pair file as it is" {
+    NC_TEST_STORED_ID="oc'x" NC_TEST_STORED_SECRET=other run "$GATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$NEXTCLOUD_PAIR_CONFIG" ]
+}
+
+@test "a VIP that leaves during the pass keeps the site closed (the flush is not an open)" {
+    printf 'role=primary\nreplicates=database,files\nvip=fd00::ffff:1\n' > "$NEXTCLOUD_ROLE_FILE"
+    NC_TEST_VIP_LEAVES=1 run "$GATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+    grep -q "the state changed during the pass" "$CALLS"
+    [ "$(wc -l < "$SCRATCH/vip-looks")" -eq 2 ]
+}
+
+@test "a pass waits for the pass that holds the lock, and gives up after the wait" {
+    mkdir -p "$SCRATCH/lock"
+    exec 8> "$NEXTCLOUD_GATE_LOCK"
+    flock 8
+    NEXTCLOUD_GATE_LOCK_WAIT=1 run "$GATE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"another pass of the gate"* ]]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+    flock -u 8
+    exec 8>&-
+    run "$GATE"
+    [ "$status" -eq 0 ]
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "--state takes no lock" {
+    mkdir -p "$SCRATCH/lock"
+    exec 8> "$NEXTCLOUD_GATE_LOCK"
+    flock 8
+    NEXTCLOUD_GATE_LOCK_WAIT=1 run "$GATE" --state
+    [ "$status" -eq 0 ]
+    [ "$output" = open ]
+    exec 8>&-
+}
+
+@test "an open node whose Redis was stopped starts it again" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
+    NC_TEST_REDIS=stopped run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "systemctl start redis-server.service" "$CALLS"
+    grep -q "Redis did not answer on the node that takes writes: redis-server is started again" "$CALLS"
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "an open node with Redis up starts nothing" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
+    run "$GATE"
+    [ "$status" -eq 0 ]
+    run ! grep -q "systemctl start" "$CALLS"
+}
+
+@test "a node that becomes the writer starts a stopped Redis before the flush" {
+    NC_TEST_REDIS=stopped run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "systemctl start redis-server.service" "$CALLS"
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a Redis that does not start is logged and the site stays as it is" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"
+    NC_TEST_REDIS=stopped NC_TEST_REDIS_START_FAILS=1 run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "redis-server did not start" "$CALLS"
+    rm -f "$NEXTCLOUD_OPEN"
+    NC_TEST_REDIS=stopped NC_TEST_REDIS_START_FAILS=1 run "$GATE"
+    [ "$status" -eq 1 ]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a closed node does not start Redis" {
+    NC_TEST_READ_ONLY=1 NC_TEST_REDIS=stopped run "$GATE"
+    [ "$status" -eq 0 ]
+    run ! grep -q "systemctl start redis" "$CALLS"
 }

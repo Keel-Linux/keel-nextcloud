@@ -1,3 +1,30 @@
+keel-nextcloud-19.0 (7) keel; urgency=medium
+
+  * A site moved from another server keeps its instanceid (issue 12). The
+    first boot and the gate read the optional row nextcloud_instanceid of
+    keel_settings and write it into keel-pair.config.php. With no row, the
+    instanceid is made from the secret, as before, so a site made on Keel
+    does not change. A value that is not letters and digits (1 to 32) is
+    fatal at the first boot, and the gate leaves the pair file as it is.
+    The gate now also compares the instanceid of the pair file with the
+    database, so both nodes of a pair hold the same one.
+  * The gate runs one pass at a time (issue 15). The timer and the watch
+    both started passes with no lock, and a pass that had seen the VIP
+    could write the open mark after a later pass removed it, when the VIP
+    had left: at an unplanned failover on a loaded node both gates were
+    open for about 3 s. The passes now take a lock
+    (/run/keel-nextcloud/gate.lock, 60 s at most), and the gate looks at
+    the state a second time after the flush of Redis, just before it opens.
+  * On the node that takes writes, the gate starts redis-server again when
+    Redis does not answer (issue 16). A stopped Redis stayed stopped: the
+    site answered 500 and 503 until a person started it, because no
+    monitor ran on the node. systemd already starts a Redis that crashed.
+  * docs/migrate-from-turnkey.md: part 4 puts the instanceid of the source
+    into keel_settings, and the rename of appdata_<instanceid> is gone; it
+    stays for images before this revision.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
+
 keel-nextcloud-19.0 (6) keel; urgency=medium
 
   * A new build on the keel-lnmp layer of image 19.0-9. The usage screen of
