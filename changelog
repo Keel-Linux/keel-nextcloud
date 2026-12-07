@@ -1,3 +1,19 @@
+keel-nextcloud-19.0 (7) keel; urgency=medium
+
+  * A site moved from another server keeps its instanceid (issue 12). The
+    first boot and the gate read the optional row nextcloud_instanceid of
+    keel_settings and write it into keel-pair.config.php. With no row, the
+    instanceid is made from the secret, as before, so a site made on Keel
+    does not change. A value that is not letters and digits (1 to 32) is
+    fatal at the first boot, and the gate leaves the pair file as it is.
+    The gate now also compares the instanceid of the pair file with the
+    database, so both nodes of a pair hold the same one.
+  * docs/migrate-from-turnkey.md: part 4 puts the instanceid of the source
+    into keel_settings, and the rename of appdata_<instanceid> is gone; it
+    stays for images before this revision.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 12:00:00 +0000
+
 keel-nextcloud-19.0 (6) keel; urgency=medium
 
   * A new build on the keel-lnmp layer of image 19.0-9. The usage screen of

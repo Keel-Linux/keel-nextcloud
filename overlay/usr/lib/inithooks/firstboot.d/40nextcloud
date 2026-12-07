@@ -146,6 +146,13 @@ salt=$(checked nextcloud_passwordsalt "$salt")
 redis_pass=$(checked redis_password "$(nextcloud_first_value "${KEEL_SECRET_REDIS_PASSWORD-}" || new_value)")
 session_pass=$(checked redis_session_password "$(nextcloud_first_value "${KEEL_SECRET_REDIS_SESSION_PASSWORD-}" || new_value)")
 
+# The instanceid: the stored row when a site moved from another server
+# (keel-nextcloud#12), else nextcloud_pair_config_php makes it from the
+# secret
+instance=$(stored nextcloud_instanceid)
+[[ -z "$instance" ]] || nextcloud_instance_id_ok "$instance" \
+    || fatal "nextcloud_instanceid in $db_name.$NEXTCLOUD_SETTINGS_TABLE has a character outside A-Z a-z 0-9, or more than 32: give letters and digits only"
+
 # Redis and the PHP sessions, on every node: each node has its Redis, and
 # only the node that takes writes serves (the gate).
 nextcloud_redis_acl "$redis_pass" "$session_pass" \
@@ -158,7 +165,7 @@ systemctl restart "$NEXTCLOUD_FPM_SERVICE.service" \
     || fatal "$NEXTCLOUD_FPM_SERVICE did not start with the session pool"
 
 # The values of the pair
-nextcloud_pair_config_php "$secret" "$salt" "$redis_pass" \
+nextcloud_pair_config_php "$secret" "$salt" "$redis_pass" "$instance" \
     | write_file "$NEXTCLOUD_PAIR_CONFIG" "root:$NEXTCLOUD_WEB_USER" 0640
 php -l "$NEXTCLOUD_PAIR_CONFIG" > /dev/null \
     || fatal "the keel-pair.config.php just written is not valid PHP"

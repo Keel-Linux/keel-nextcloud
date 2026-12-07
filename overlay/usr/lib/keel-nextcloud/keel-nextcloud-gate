@@ -11,8 +11,9 @@
 # role=primary, and the VIP of the role file is on a local interface.
 #
 # When the node becomes the writer, keel-pair.config.php must hold the
-# secret and the salt of the database (the rows of keel_settings, which the
-# seed and the replication of MariaDB carry from the primary): a node of a
+# secret, the salt and the instanceid of the database (the rows of
+# keel_settings, which the seed and the replication of MariaDB carry from
+# the primary): a node of a
 # cloud pair made its own site at its first boot, before it joined. So the
 # gate writes those rows into the file, and reloads PHP-FPM for its
 # opcache, before it opens, and at each pass while the node is closed.
@@ -84,26 +85,34 @@ stored() {
     mysql --batch --skip-column-names --execute="$query" 2> /dev/null || true
 }
 
-# pair_follow: keel-pair.config.php gets the secret and the salt of the
-# database when it holds other values. No row (or a value that is not
-# usable) leaves the file as it is.
+# pair_follow: keel-pair.config.php gets the secret, the salt and the
+# instanceid of the database when it holds other values. The instanceid is
+# the row nextcloud_instanceid when there is one (a site moved from another
+# server keeps its own, keel-nextcloud#12), else the one made from the
+# secret. No row (or a value that is not usable) leaves the file as it is.
 # shellcheck disable=SC2016
 pair_follow() {
-    local db secret salt held why
+    local db secret salt instance held why
     db=$(config_value dbname)
     [[ $db =~ $NEXTCLOUD_IDENT_RE ]] || return 0
     secret=$(stored "$db" nextcloud_secret)
     salt=$(stored "$db" nextcloud_passwordsalt)
     nextcloud_value_ok "$secret" && nextcloud_value_ok "$salt" || return 0
-    held=$(php -r '$CONFIG = []; include $argv[1]; echo ($CONFIG["secret"] ?? ""), "\n", ($CONFIG["passwordsalt"] ?? ""), "\n";' \
+    instance=$(stored "$db" nextcloud_instanceid)
+    if [[ -n "$instance" ]]; then
+        nextcloud_instance_id_ok "$instance" || return 0
+    else
+        instance=$(nextcloud_instance_id "$secret") || return 0
+    fi
+    held=$(php -r '$CONFIG = []; include $argv[1]; echo ($CONFIG["secret"] ?? ""), "\n", ($CONFIG["passwordsalt"] ?? ""), "\n", ($CONFIG["instanceid"] ?? ""), "\n";' \
         "$NEXTCLOUD_PAIR_CONFIG" 2> /dev/null)
-    [[ "$held" != "$secret"$'\n'"$salt" ]] || return 0
-    why=$(nextcloud_pair_config_php "$secret" "$salt" "$(redis_pass)" \
+    [[ "$held" != "$secret"$'\n'"$salt"$'\n'"$instance" ]] || return 0
+    why=$(nextcloud_pair_config_php "$secret" "$salt" "$(redis_pass)" "$instance" \
         | nextcloud_write_file "$NEXTCLOUD_PAIR_CONFIG" "root:$NEXTCLOUD_WEB_USER" 0640) \
         || fatal "$why: the site stays closed"
     systemctl reload "$NEXTCLOUD_FPM_SERVICE.service" \
         || fatal "$NEXTCLOUD_FPM_SERVICE did not reload: the site stays closed"
-    logger -t keel-nextcloud "keel-pair.config.php now holds the secret and the salt of the database"
+    logger -t keel-nextcloud "keel-pair.config.php now holds the secret, the salt and the instanceid of the database"
 }
 
 ready=no

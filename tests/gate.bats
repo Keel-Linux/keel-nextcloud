@@ -27,6 +27,7 @@ case "\$*" in
     *oc_migrations*) [ "\${NC_TEST_ROWS:-1}" = fail ] && exit 1; echo "\${NC_TEST_ROWS:-1}" ;;
     *keel_settings*nextcloud_secret*) echo "\${NC_TEST_STORED_SECRET-pair-secret}" ;;
     *keel_settings*nextcloud_passwordsalt*) echo "\${NC_TEST_STORED_SALT-pair-salt}" ;;
+    *keel_settings*nextcloud_instanceid*) echo "\${NC_TEST_STORED_ID-}" ;;
 esac
 EOF
     cat > "$STUBS/redis-cli" <<EOF
@@ -42,7 +43,8 @@ EOF
 #!/bin/bash
 if [ "\$1" = -r ]; then
     case "\$*" in
-        *passwordsalt*) printf '%s\\n%s\\n' "\${NC_TEST_PAIR_SECRET:-pair-secret}" "\${NC_TEST_PAIR_SALT:-pair-salt}" ;;
+        *passwordsalt*) printf '%s\\n%s\\n%s\\n' "\${NC_TEST_PAIR_SECRET:-pair-secret}" "\${NC_TEST_PAIR_SALT:-pair-salt}" \\
+            "\${NC_TEST_PAIR_ID:-oc\$(printf %s "\${NC_TEST_PAIR_SECRET:-pair-secret}" | sha256sum | cut -c1-10)}" ;;
         *redis*) echo redis-pass ;;
         *version*) echo "\${NC_TEST_CONFIG_VERSION:-35.0.2.2}" ;;
         *dbname*) echo "\${NC_TEST_DB_NAME:-nextcloud}" ;;
@@ -243,7 +245,7 @@ EOF
     [ "$(stat -c %a "$NEXTCLOUD_PAIR_CONFIG")" = 640 ]
     grep -q "chown root:www-data" "$CALLS"
     grep -q "systemctl reload php8.4-fpm.service" "$CALLS"
-    grep -q "keel-pair.config.php now holds the secret and the salt of the database" "$CALLS"
+    grep -q "keel-pair.config.php now holds the secret, the salt and the instanceid of the database" "$CALLS"
     [ -e "$NEXTCLOUD_OPEN" ]
 }
 
@@ -290,4 +292,33 @@ EOF
     [ "$status" -eq 0 ]
     grep -q "'secret' => 'primary-secret'" "$NEXTCLOUD_PAIR_CONFIG"
     [ ! -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a stored instanceid goes into the pair file (keel-nextcloud#12)" {
+    NC_TEST_STORED_ID=ocsrc12345ab run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "'instanceid' => 'ocsrc12345ab'" "$NEXTCLOUD_PAIR_CONFIG"
+    grep -q "'secret' => 'pair-secret'" "$NEXTCLOUD_PAIR_CONFIG"
+    grep -q "systemctl reload php8.4-fpm.service" "$CALLS"
+    grep -q "keel-pair.config.php now holds the secret, the salt and the instanceid of the database" "$CALLS"
+    [ -e "$NEXTCLOUD_OPEN" ]
+}
+
+@test "a pair file that holds the stored instanceid is left alone" {
+    NC_TEST_STORED_ID=ocsrc12345ab NC_TEST_PAIR_ID=ocsrc12345ab run "$GATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$NEXTCLOUD_PAIR_CONFIG" ]
+    run ! grep -q "systemctl reload" "$CALLS"
+}
+
+@test "with no stored instanceid, a pair file with another one gets the one of the secret" {
+    NC_TEST_PAIR_ID=ocother run "$GATE"
+    [ "$status" -eq 0 ]
+    grep -q "'instanceid' => 'oc$(printf %s pair-secret | sha256sum | cut -c1-10)'" "$NEXTCLOUD_PAIR_CONFIG"
+}
+
+@test "a stored instanceid that is not letters and digits leaves the pair file as it is" {
+    NC_TEST_STORED_ID="oc'x" NC_TEST_STORED_SECRET=other run "$GATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$NEXTCLOUD_PAIR_CONFIG" ]
 }
