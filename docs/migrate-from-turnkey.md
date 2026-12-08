@@ -158,13 +158,13 @@ maintenance mode, put back the cron file and start Apache.
 1. Make the node from the Keel Nextcloud template or ISO, with an instance
    description in the simple mode (`keel/instance.example.yaml`). Set
    `app.domain` to the name of the source.
-   On Proxmox with keel 0.23.131 or older, give the container a DNS
+   On Proxmox with keel 0.23.154 or older, give the container a DNS
    domain (`pct set ID --searchdomain example.org`) when the description
    declares `instance.fqdn`. Proxmox writes its block of `/etc/hosts` at
    each start of the container, and these versions of keel write the
    name into that block. With no DNS domain, the name has no domain after
    a reboot, and `keel diff` says `instance.fqdn: unknown` (exit 13).
-   keel 0.23.132 writes the name before the block (keel issue 362).
+   keel 0.23.155 writes the name before the block (keel issue 362).
 2. Let the first boot finish. The administrator of the new site is
    temporary: the database of the source replaces it.
 3. Run `keel spec apply --system` 2 times. The second run must say
