@@ -11,9 +11,12 @@ processes:
   - name: redis
     unit: redis-server.service
     listen: [{port: 6379, protocol: tcp, expose: loopback}]
+# The probe asks the loopback port, where the default user may run INFO:
+# Monit runs it as root without CAP_DAC_OVERRIDE (Debian's monit.service),
+# so the socket (redis:redis 0770) refuses it (tests/manifest.bats).
 checks:
   - {name: redis, process: redis, type: command,
-     command: [/usr/bin/redis-cli, -s, /run/redis/redis-server.sock, INFO, server],
+     command: [/usr/bin/redis-cli, -h, '::1', -p, '6379', INFO, server],
      on_failure: restart}
 # The secret and the password salt of Nextcloud are one value for the two
 # nodes of a pair. The first boot takes a declared one, else the row of

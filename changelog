@@ -1,3 +1,17 @@
+keel-nextcloud-19.0 (11) keel; urgency=medium
+
+  * The Monit probe of Redis asks the loopback port (redis-cli -h ::1 -p
+    6379 INFO server), not the socket (issue 24). Debian's monit.service
+    keeps only CAP_DAC_READ_SEARCH, CAP_NET_RAW and CAP_SYS_PTRACE, so the
+    probe ran as root without CAP_DAC_OVERRIDE and the socket (redis:redis
+    0770) refused it. Once keel 0.23.138 included the checks of the
+    manifest on a node of a pair (keel#389), Monit restarted a healthy
+    Redis every 2 cycles (Nextcloud lost its sessions and file locks),
+    then stopped watching it after 3 restarts. The default user of Redis
+    may run INFO, and Redis listens on ::1 port 6379.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 23:00:00 +0000
+
 keel-nextcloud-19.0 (10) keel; urgency=medium
 
   * An upload that the site acknowledged is on the disk (issue 17). In case
