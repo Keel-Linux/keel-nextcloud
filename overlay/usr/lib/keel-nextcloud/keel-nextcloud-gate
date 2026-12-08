@@ -23,6 +23,12 @@
 # not lost by that: Nextcloud logs a browser in again from oc_authtoken
 # (first test).
 #
+# The gate also keeps a lease for nginx (NEXTCLOUD_LEASE, keel-nextcloud#19):
+# each pass of an open node writes the marks of this slot of 10 s and the
+# next three. When the gate cannot run (a dead root file system: no exec),
+# the lease runs out and nginx answers 503, though the open mark stays in
+# /run.
+#
 # On a node that does not take writes the gate also follows an upgrade of
 # the primary: when the database is at the version of the code and
 # config.php is not, it copies the version (first test: that is all a
@@ -131,6 +137,27 @@ pair_follow() {
     logger -t keel-nextcloud "keel-pair.config.php now holds the secret, the salt and the instanceid of the database"
 }
 
+# lease_write: the marks of the lease for this slot and the next ones,
+# and no mark of a slot of the past. Fails when a mark cannot be written.
+lease_write() {
+    local slot mark first=
+    mkdir -p "$NEXTCLOUD_LEASE" 2> /dev/null || return 1
+    for slot in $(nextcloud_lease_slots "${NEXTCLOUD_NOW:-$EPOCHSECONDS}" "$NEXTCLOUD_LEASE_SLOTS"); do
+        first=${first:-$slot}
+        : > "$NEXTCLOUD_LEASE/$slot" || return 1
+    done
+    for mark in "$NEXTCLOUD_LEASE"/*; do
+        slot=${mark##*/}
+        [[ $slot =~ ^[0-9]+$ ]] && ((slot < first)) && rm -f "$mark"
+    done
+    return 0
+}
+
+# lease_clear: no mark of the lease
+lease_clear() {
+    rm -rf "${NEXTCLOUD_LEASE:?}"
+}
+
 # observe: the state of this node now, into ready, role_text, read_only,
 # vip_here and after (the answer of nextcloud_gate)
 observe() {
@@ -182,16 +209,23 @@ case $(nextcloud_gate_action "$before" "$after") in
             logger -t keel-nextcloud "the state changed during the pass: the site stays closed: read_only $read_only, VIP here $vip_here, $(grep -m1 "^role=" <<< "$role_text" || echo "no role file")"
             exit 0
         fi
+        lease_write || { lease_clear; fatal "cannot write the lease in $NEXTCLOUD_LEASE: the site stays closed"; }
         mkdir -p "$(dirname "$NEXTCLOUD_OPEN")"
         : > "$NEXTCLOUD_OPEN" || fatal "cannot write $NEXTCLOUD_OPEN"
         logger -t keel-nextcloud "the node takes writes: Redis emptied, the site is open"
         ;;
     close)
         rm -f "$NEXTCLOUD_OPEN"
+        lease_clear
         logger -t keel-nextcloud "the site is closed: read_only $read_only, VIP here $vip_here, $(grep -m1 "^role=" <<< "$role_text" || echo "no role file")"
         ;;
     none)
-        [[ "$after" != open ]] || redis_ensure || true
+        if [[ "$after" == open ]]; then
+            # an open node renews its lease at each pass; with no lease
+            # nginx answers 503, so a failure closes the site at once
+            lease_write || { lease_clear; rm -f "$NEXTCLOUD_OPEN"; fatal "cannot write the lease in $NEXTCLOUD_LEASE: the site is closed"; }
+            redis_ensure || true
+        fi
         ;;
 esac
 

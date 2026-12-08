@@ -1,3 +1,92 @@
+keel-nextcloud-19.0 (11) keel; urgency=medium
+
+  * The Monit probe of Redis asks the loopback port (redis-cli -h ::1 -p
+    6379 INFO server), not the socket (issue 24). Debian's monit.service
+    keeps only CAP_DAC_READ_SEARCH, CAP_NET_RAW and CAP_SYS_PTRACE, so the
+    probe ran as root without CAP_DAC_OVERRIDE and the socket (redis:redis
+    0770) refused it. Once keel 0.23.138 included the checks of the
+    manifest on a node of a pair (keel#389), Monit restarted a healthy
+    Redis every 2 cycles (Nextcloud lost its sessions and file locks),
+    then stopped watching it after 3 restarts. The default user of Redis
+    may run INFO, and Redis listens on ::1 port 6379.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 23:00:00 +0000
+
+keel-nextcloud-19.0 (10) keel; urgency=medium
+
+  * An upload that the site acknowledged is on the disk (issue 17). In case
+    C7 of the failure campaign of 2026-12-07 the 15 uploads of the last 27
+    s before a dead root file system were empty after the restart:
+    Nextcloud answered 201 before ext4 wrote the data. The new app
+    keel_durable of this layer listens for NodeWrittenEvent, which comes
+    in the request after each write of a file (a new or changed file, a
+    simple PUT after the rename of its .part file, the assembly of a
+    chunked upload), and calls fsync() on the file and on its directory
+    before the answer. On storage that is not local (an object store) it
+    does nothing. When the fsync() fails, the request fails, so the
+    client does not get 201 for data that is not on the disk.
+  * conf.d/main moves the app from /usr/share/keel-nextcloud/apps into
+    the apps of the code tree (read-only, not replicated). The first boot
+    enables it, also on a site that is already installed. The image check
+    finds it. docs/migrate-from-turnkey.md enables it after the import.
+  * tests/durable.bats: php -l of the app and a run of the sync when a php
+    binary is there (PHP_TEST_BIN). The runner host has no php-cli, so CI
+    skips these two tests.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 22:00:00 +0000
+
+keel-nextcloud-19.0 (9) keel; urgency=medium
+
+  * A node whose root file system died answers 503, not 500 (issue 19).
+    The gate cannot run on a dead file system (no exec), but its open mark
+    is on tmpfs and nginx runs from memory, so the site stayed open and
+    every answer was 500 until the node stopped (the failure campaign of
+    2026-12-07, case C7: 4 min 40 s). nginx now also needs a lease: a mark
+    of the present 10 s slot in /run/keel-nextcloud/lease/, which nginx
+    takes from $msec. Each pass of the gate on an open node writes this
+    slot and the next three and removes the slots of the past; the close
+    removes the lease. When no pass ends, the lease runs out 30 to 40 s
+    after the last pass, and nginx answers 503.
+  * The 503 of a lease that ran out has a body of its own. error_page 503
+    of keel-web reads /50x.html from the root file system, and on a dead
+    file system that read gives 500. A node with no open mark still shows
+    the page of keel-web.
+  * A pass that cannot write the lease leaves the site closed, or closes
+    it, and fails.
+  * tests/routes.bats runs the route in a scratch nginx when an nginx
+    binary is there (NGINX_TEST_BIN): no open mark, no lease, a lease of
+    the past, and a lease with the page 50x.html removed.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 21:00:00 +0000
+
+keel-nextcloud-19.0 (8) keel; urgency=medium
+
+  * A backup of the site (issue 18). The only backup was the dump of keel
+    on the replica of a pair (database only); the data directory,
+    custom_apps and a standalone node had none. The new program
+    keel-nextcloud-backup makes one set each day
+    (keel-nextcloud-backup.timer, a random delay of up to 1 hour,
+    Persistent) on the node that serves (the open mark of the gate is the
+    condition), in /var/backups/keel-nextcloud/<time>: the dump of the
+    Nextcloud database (one transaction, zstd), then the data directory
+    and custom_apps (rsync, hard links to the last set for the files that
+    did not change), then config.php and keel-pair.config.php. The
+    directory has mode 0700 and the config files 0600.
+  * The order is the dump first, then the files, with no maintenance
+    mode: each row of the dump has its file, and occ files:scan --all
+    fixes the files that changed during the copy at the restore.
+  * Below 20 percent free space there is no set and the unit fails. The 7
+    newest complete sets stay; a partial set is removed at the next run.
+    /etc/default/keel-nextcloud-backup can change the directory, the
+    number of sets and the floor.
+  * docs/backup.md: the set, the copy to another machine, the restore,
+    and the set of the cloud modes once the files are in the object store
+    (decision 0103: the dump and a copy of the bucket with rclone; not
+    built).
+  * The image check finds the program and its units; tests/backup.bats.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Mon, 07 Dec 2026 20:00:00 +0000
+
 keel-nextcloud-19.0 (7) keel; urgency=medium
 
   * A site moved from another server keeps its instanceid (issue 12). The

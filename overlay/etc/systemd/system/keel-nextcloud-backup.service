@@ -1,0 +1,13 @@
+[Unit]
+Description=keel-nextcloud: one backup set of the site (database, data, apps, config), on the node that serves
+# The gate writes this mark only on the node that serves. There the files
+# are complete; on the replica of a pair they can lag the database
+# (keel#383). docs/backup.md.
+ConditionPathExists=/run/keel-nextcloud/open
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/keel-nextcloud-backup
+ExecStart=/usr/lib/keel-nextcloud/keel-nextcloud-backup
+Nice=10
+IOSchedulingClass=idle

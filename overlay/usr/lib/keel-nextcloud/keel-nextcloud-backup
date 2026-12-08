@@ -1,0 +1,159 @@
+#!/bin/bash
+# keel-nextcloud-backup: one backup set of the local Nextcloud site,
+# started by keel-nextcloud-backup.timer each day (keel-nextcloud#18).
+# docs/backup.md says what it holds and how to restore it.
+#
+# The set: the dump of the Nextcloud database, the data directory,
+# custom_apps, config.php and keel-pair.config.php, in one directory
+# NEXTCLOUD_BACKUP_DIR/<time> (UTC). Only root reads it: the directory has
+# mode 0700 and each config file 0600, because config.php and the pair file
+# hold the secret of the site and the Redis password.
+#
+# The order: the dump first, in one transaction, then the files. Each row
+# of the dump then has its file, because the files are copied after the
+# point of the dump. A file that came or went after that point is fixed at
+# the restore by "occ files:scan --all". No maintenance mode: users keep
+# the site during the backup.
+#
+# Why not keel database dump: it runs only on the replica of a pair (a
+# standalone node has none), at its own time, and dumps every database. The
+# files of a replica can lag its database (keel#383). This program runs on
+# the node that serves (the unit has the open mark of the gate as its
+# condition), where the files are complete, and takes the dump and the
+# files together. It uses the same tools: mariadb-dump over the socket of
+# root, zstd, a partial name until the end, and a floor of free space.
+#
+# The data directory and custom_apps are copied with rsync --link-dest:
+# an unchanged file is a hard link to the same file of the last set, so a
+# set costs only the files that changed.
+#
+# A backup on the disk of the node does not survive the loss of that disk.
+# Copy NEXTCLOUD_BACKUP_DIR to another machine (docs/backup.md).
+#
+# Settings (environment, /etc/default/keel-nextcloud-backup):
+#   NEXTCLOUD_BACKUP_DIR               /var/backups/keel-nextcloud
+#   NEXTCLOUD_BACKUP_KEEP              7, the complete sets that stay
+#   NEXTCLOUD_BACKUP_MIN_FREE_PERCENT  20: with less free space no backup
+set -u
+
+NEXTCLOUD_LIB="${NEXTCLOUD_LIB:-/usr/lib/inithooks/lib/nextcloud.sh}"
+# shellcheck source=../inithooks/lib/nextcloud.sh
+source "$NEXTCLOUD_LIB"
+
+NEXTCLOUD_BACKUP_DIR="${NEXTCLOUD_BACKUP_DIR:-/var/backups/keel-nextcloud}"
+NEXTCLOUD_BACKUP_KEEP="${NEXTCLOUD_BACKUP_KEEP:-7}"
+NEXTCLOUD_BACKUP_MIN_FREE_PERCENT="${NEXTCLOUD_BACKUP_MIN_FREE_PERCENT:-20}"
+NEXTCLOUD_CUSTOM_APPS="${NEXTCLOUD_CUSTOM_APPS:-$NEXTCLOUD_ROOT/custom_apps}"
+# rsync: 24 is "some files vanished before they could be transferred", which
+# a live site gives
+RSYNC_VANISHED=24
+SET_RE='^[0-9]{8}T[0-9]{6}Z$'
+
+work=
+
+fatal() {
+    [[ -n "$work" ]] && rm -rf "$work"
+    logger -p user.err -t keel-nextcloud "backup: $*"
+    echo "keel-nextcloud-backup: $*" >&2
+    exit 1
+}
+
+# config_value KEY: the value of KEY in config.php, read as the web user.
+# The PHP code is in single quotes on purpose (SC2016).
+# shellcheck disable=SC2016
+config_value() {
+    runuser -u "$NEXTCLOUD_WEB_USER" -- php -r \
+        '$CONFIG = []; include $argv[1]; echo $CONFIG[$argv[2]] ?? "";' "$NEXTCLOUD_CONFIG" "$1"
+}
+
+# sets: the complete sets, oldest first
+sets() {
+    local entry
+    for entry in "$NEXTCLOUD_BACKUP_DIR"/*; do
+        [[ -d "$entry" && ${entry##*/} =~ $SET_RE ]] && echo "$entry"
+    done
+}
+
+# free_percent: the free space of the file system of the backups, percent
+free_percent() {
+    df -P "$NEXTCLOUD_BACKUP_DIR" | awk 'NR == 2 { printf "%d\n", $4 * 100 / $2 }'
+}
+
+# copy NAME SOURCE PREVIOUS: SOURCE into $work/NAME, with hard links to
+# PREVIOUS/NAME when there is a last set
+copy() {
+    local name=$1 source=$2 previous=$3 code=0
+    local link=()
+    [[ -n "$previous" && -d "$previous/$name" ]] && link=(--link-dest="$previous/$name")
+    rsync -a --delete "${link[@]}" "$source/" "$work/$name/" || code=$?
+    [[ $code -eq 0 || $code -eq $RSYNC_VANISHED ]] \
+        || fatal "the copy of $source failed (rsync $code)"
+}
+
+if [[ ! -e "$NEXTCLOUD_OPEN" ]]; then
+    echo "the site is closed on this node: no backup here"
+    exit 0
+fi
+[[ $NEXTCLOUD_BACKUP_KEEP =~ ^[1-9][0-9]*$ ]] \
+    || fatal "NEXTCLOUD_BACKUP_KEEP is '$NEXTCLOUD_BACKUP_KEEP', not a number of 1 or more"
+[[ $NEXTCLOUD_BACKUP_MIN_FREE_PERCENT =~ ^[0-9]{1,2}$ ]] \
+    || fatal "NEXTCLOUD_BACKUP_MIN_FREE_PERCENT is '$NEXTCLOUD_BACKUP_MIN_FREE_PERCENT', not 0 to 99"
+
+umask 077
+mkdir -p "$NEXTCLOUD_BACKUP_DIR" || fatal "cannot make $NEXTCLOUD_BACKUP_DIR"
+chmod 0700 "$NEXTCLOUD_BACKUP_DIR" || fatal "cannot give $NEXTCLOUD_BACKUP_DIR the mode 0700"
+exec 9> "$NEXTCLOUD_BACKUP_DIR/.lock" || fatal "cannot open the lock in $NEXTCLOUD_BACKUP_DIR"
+if ! flock -n 9; then
+    echo "another backup runs: this run does nothing"
+    exit 0
+fi
+# a partial set is what a crash or a power loss left
+rm -rf "$NEXTCLOUD_BACKUP_DIR"/.partial-*
+
+free=$(free_percent)
+[[ $free =~ ^[0-9]+$ && $free -ge $NEXTCLOUD_BACKUP_MIN_FREE_PERCENT ]] \
+    || fatal "$NEXTCLOUD_BACKUP_DIR has ${free:-no} percent free, below $NEXTCLOUD_BACKUP_MIN_FREE_PERCENT: no backup"
+
+db=$(config_value dbname)
+[[ $db =~ $NEXTCLOUD_IDENT_RE ]] || fatal "config.php has no usable dbname ('$db')"
+
+stamp="${NEXTCLOUD_BACKUP_STAMP:-$(date -u +%Y%m%dT%H%M%SZ)}"
+final="$NEXTCLOUD_BACKUP_DIR/$stamp"
+[[ ! -e "$final" ]] || fatal "$final is already there"
+previous=$(sets | tail -n 1)
+work="$NEXTCLOUD_BACKUP_DIR/.partial-$stamp"
+mkdir "$work" || fatal "cannot make $work"
+
+# 1. the database, in one transaction (InnoDB): the point of the set
+set -o pipefail
+mariadb-dump --single-transaction --routines --events --triggers --add-drop-database \
+    --databases "$db" | zstd -q -T1 -o "$work/database.sql.zst" \
+    || fatal "the dump of $db failed"
+set +o pipefail
+
+# 2. the files, after the point of the dump
+copy data "$NEXTCLOUD_DATA" "$previous"
+copy custom_apps "$NEXTCLOUD_CUSTOM_APPS" "$previous"
+
+# 3. the config, root's only
+mkdir "$work/config" || fatal "cannot make $work/config"
+for file in "$NEXTCLOUD_CONFIG" "$NEXTCLOUD_PAIR_CONFIG"; do
+    [[ -e "$file" ]] || continue
+    install -m 0600 "$file" "$work/config/" || fatal "cannot copy $file"
+done
+{
+    echo "time=$stamp"
+    echo "version=$(config_value version)"
+    echo "database=$db"
+    echo "order=dump first, then data and custom_apps (docs/backup.md)"
+} > "$work/backup.info" || fatal "cannot write $work/backup.info"
+
+mv "$work" "$final" || fatal "cannot name the set $final"
+work=
+
+# 4. only the newest sets stay
+sets | head -n "-$NEXTCLOUD_BACKUP_KEEP" | while read -r old; do
+    rm -rf "$old"
+done
+logger -t keel-nextcloud "backup: $final"
+echo "backup: $final"

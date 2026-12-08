@@ -52,6 +52,7 @@ lint:
 	    overlay/usr/lib/inithooks/firstboot.d/40nextcloud \
 	    overlay/usr/lib/keel-nextcloud/keel-nextcloud-gate \
 	    overlay/usr/lib/keel-nextcloud/keel-nextcloud-cron \
+	    overlay/usr/lib/keel-nextcloud/keel-nextcloud-backup \
 	    overlay/usr/local/bin/keel-occ bin/keel-nextcloud-image-check \
 	    conf.d/main tests/coverage.sh
 coverage:
