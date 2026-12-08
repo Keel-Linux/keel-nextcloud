@@ -256,6 +256,7 @@ Then set `tls.acme.enabled: true`, `tls.acme.domains` and
     keel-occ maintenance:mode --off
     keel-occ app:update --all
     keel-occ app:enable NAME        # each app of the list
+    keel-occ app:enable keel_durable  # the app of the layer (keel-nextcloud#17)
     keel-occ db:add-missing-indices
     keel-occ db:add-missing-columns
     keel-occ db:add-missing-primary-keys
@@ -295,6 +296,9 @@ Then set `tls.acme.enabled: true`, `tls.acme.domains` and
    new time, and `systemctl is-failed keel-nextcloud-cron.service`
    says `inactive`.
 7. `keel spec apply --system` says `0 change(s)` and `keel diff` exits 0.
+8. `keel-occ app:list` shows `keel_durable` under `Enabled`. The dump of
+   the source does not enable it, so step 12 does. With no `keel_durable`
+   an upload that the site acknowledged can be empty after a power loss.
 
 The administrator password of the site is now the one of the source. The
 file of `secrets.app_password` is not used again after the first boot.

@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!--
+  keel_durable: part of the keel-nextcloud layer (keel-nextcloud#17).
+  conf.d/main moves it into the apps of the code tree, and the first boot
+  enables it. When Nextcloud has written a file on local storage, the app
+  calls fsync() on the file and on its directory before the answer, so an
+  acknowledged upload is on the disk. The max-version is the major version
+  that conf.d/main pins (tests/durable.bats): a new major needs a new test.
+-->
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
+    <id>keel_durable</id>
+    <name>Keel durable uploads</name>
+    <summary>An acknowledged upload is on the disk</summary>
+    <description>When Nextcloud has written a file on local storage, this app calls fsync() on the file and on its directory before the answer goes to the client. It does nothing for other storage, for example an object store.</description>
+    <version>1.0.0</version>
+    <licence>agpl</licence>
+    <author>KeelLinux maintainers</author>
+    <namespace>KeelDurable</namespace>
+    <types>
+        <filesystem/>
+    </types>
+    <category>files</category>
+    <bugs>https://git.pop.coop/Keel-Linux/keel-nextcloud/issues</bugs>
+    <dependencies>
+        <php min-version="8.1"/>
+        <nextcloud min-version="35" max-version="35"/>
+    </dependencies>
+</info>
