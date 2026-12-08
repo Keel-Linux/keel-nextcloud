@@ -101,6 +101,7 @@ EOF
     export NEXTCLOUD_READY="$SCRATCH/ready" NEXTCLOUD_OPEN="$SCRATCH/run/open"
     export NEXTCLOUD_ROLE_FILE="$SCRATCH/role"
     export NEXTCLOUD_GATE_LOCK="$SCRATCH/lock/gate.lock"
+    export NEXTCLOUD_LEASE="$SCRATCH/run/lease" NEXTCLOUD_NOW=1765100005
     : > "$NEXTCLOUD_READY"
 }
 
@@ -409,4 +410,62 @@ EOF
     NC_TEST_READ_ONLY=1 NC_TEST_REDIS=stopped run "$GATE"
     [ "$status" -eq 0 ]
     run ! grep -q "systemctl start redis" "$CALLS"
+}
+
+# The lease (keel-nextcloud#19): nginx serves only while a mark of the
+# present 10 s slot is in NEXTCLOUD_LEASE. A node whose root file system
+# died cannot run the gate, so the lease runs out and nginx answers 503.
+# NEXTCLOUD_NOW is 1765100005: the slot 176510000.
+
+@test "an opening pass writes the lease of this slot and the next three" {
+    run "$GATE"
+    [ "$status" -eq 0 ]
+    [ -e "$NEXTCLOUD_OPEN" ]
+    [ "$(ls "$NEXTCLOUD_LEASE" | tr '\n' ' ')" = "176510000 176510001 176510002 176510003 " ]
+}
+
+@test "an open pass renews the lease and removes the slots of the past" {
+    mkdir -p "$SCRATCH/run" "$NEXTCLOUD_LEASE"; : > "$NEXTCLOUD_OPEN"
+    : > "$NEXTCLOUD_LEASE/176509998"; : > "$NEXTCLOUD_LEASE/176509999"
+    run "$GATE"
+    [ "$status" -eq 0 ]
+    [ "$(ls "$NEXTCLOUD_LEASE" | tr '\n' ' ')" = "176510000 176510001 176510002 176510003 " ]
+}
+
+@test "a closing pass removes the whole lease" {
+    mkdir -p "$SCRATCH/run" "$NEXTCLOUD_LEASE"; : > "$NEXTCLOUD_OPEN"
+    : > "$NEXTCLOUD_LEASE/176510000"; : > "$NEXTCLOUD_LEASE/176510004"
+    NC_TEST_READ_ONLY=1 run "$GATE"
+    [ "$status" -eq 0 ]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+    [ -z "$(ls -A "$NEXTCLOUD_LEASE")" ]
+}
+
+@test "a pass that sees the VIP leave writes no lease" {
+    echo $'role=primary\nvip=fd00::ffff:1' > "$NEXTCLOUD_ROLE_FILE"
+    NC_TEST_VIP_LEAVES=1 run "$GATE"
+    [ "$status" -eq 0 ]
+    [ -z "$(ls -A "$NEXTCLOUD_LEASE" 2> /dev/null)" ]
+}
+
+@test "a closed node writes no lease" {
+    NC_TEST_READ_ONLY=1 run "$GATE"
+    [ "$status" -eq 0 ]
+    [ -z "$(ls -A "$NEXTCLOUD_LEASE" 2> /dev/null)" ]
+}
+
+@test "a lease that cannot be written fails the pass and leaves the site closed" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_LEASE"
+    run "$GATE"
+    [ "$status" -eq 1 ]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+    grep -q "cannot write the lease" <<< "$output"
+}
+
+@test "an open node whose lease cannot be renewed closes" {
+    mkdir -p "$SCRATCH/run"; : > "$NEXTCLOUD_OPEN"; : > "$NEXTCLOUD_LEASE"
+    run "$GATE"
+    [ "$status" -eq 1 ]
+    [ ! -e "$NEXTCLOUD_OPEN" ]
+    grep -q "the site is closed" <<< "$output"
 }

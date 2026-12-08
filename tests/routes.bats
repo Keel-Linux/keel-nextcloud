@@ -52,3 +52,117 @@ _denied() {
     [ -n "$deny" ] && [ -n "$sync" ]
     [ "$deny" -lt "$sync" ]
 }
+
+# The lease (keel-nextcloud#19). A node whose root file system died keeps
+# the open mark in /run (tmpfs) and nginx in memory, but the gate cannot
+# run any more. Each location that reads the open mark also needs a mark of
+# the present 10 s slot, which only the gate writes. The answer then has a
+# body of its own: error_page 503 of keel-web reads /50x.html from the
+# root file system, and on a dead file system that read gives 500.
+
+@test "each location that reads the open mark also reads the lease, with a body of its own" {
+    local opens leases bodies
+    opens=$(grep -c 'if (!-f /run/keel-nextcloud/open)' "$SITE")
+    leases=$(grep -c 'if (!-f /run/keel-nextcloud/lease/$keel_nextcloud_slot)' "$SITE")
+    bodies=$(grep -c 'return 503 "' "$SITE")
+    [ "$opens" -eq 3 ]
+    [ "$leases" -eq "$opens" ]
+    [ "$bodies" -eq "$opens" ]
+    [ "$(grep -c 'if ($msec ~ "^(\\d+)\\d\\.") {' "$SITE")" -eq "$opens" ]
+}
+
+# _nginx_start: the route of the site in a server of a scratch nginx, with
+# the paths of /run, of the code tree and of PHP-FPM moved into the
+# scratch directory. NGINX_TEST_BIN names the binary (not NGINX, which nginx reads itself); with no nginx the test skips.
+_nginx_start() {
+    NGINX_BIN="${NGINX_TEST_BIN:-$(command -v nginx || true)}"
+    [[ -n "$NGINX_BIN" && -x "$NGINX_BIN" ]] || skip "no nginx binary (set NGINX_TEST_BIN)"
+    S="$BATS_TEST_TMPDIR"
+    mkdir -p "$S/conf" "$S/run" "$S/www" "$S/default" "$S/logs" "$S/tmp"
+    : > "$S/www/remote.php"
+    echo "keel-web 50x page" > "$S/default/50x.html"
+    : > "$S/conf/fastcgi_params"
+    echo 'types { text/html html; }' > "$S/conf/mime.types"
+    sed -e "s|/run/keel-nextcloud|$S/run|g" -e "s|/var/www/nextcloud|$S/www|g" \
+        -e "s|unix:/run/php/php-fpm.sock|unix:$S/php.sock|" "$SITE" > "$S/conf/site.conf"
+    PORT=$((20000 + RANDOM % 20000))
+    cat > "$S/conf/nginx.conf" <<CONF
+daemon on;
+pid $S/nginx.pid;
+error_log $S/logs/error.log;
+events {}
+http {
+    access_log off;
+    # keel-web 0.4.4 defines it (keel-web-scheme.conf)
+    map \$https \$keel_web_https { default \$https; }
+    client_body_temp_path $S/tmp/body;
+    fastcgi_temp_path $S/tmp/fastcgi;
+    proxy_temp_path $S/tmp/proxy;
+    uwsgi_temp_path $S/tmp/uwsgi;
+    scgi_temp_path $S/tmp/scgi;
+    server {
+        listen 127.0.0.1:$PORT;
+        root $S/default;
+        error_page 500 502 503 504 /50x.html;
+        include $S/conf/site.conf;
+        location = /50x.html { internal; }
+    }
+}
+CONF
+    "$NGINX_BIN" -p "$S" -c "$S/conf/nginx.conf" -t
+    "$NGINX_BIN" -p "$S" -c "$S/conf/nginx.conf"
+}
+
+_nginx_stop() {
+    [[ -f "${S-}/nginx.pid" ]] && kill "$(cat "$S/nginx.pid")" 2> /dev/null || true
+}
+
+# _lease: the marks of the present slot and the next three
+_lease() {
+    local now
+    now=$(date +%s)
+    mkdir -p "$S/run/lease"
+    for i in 0 1 2 3; do : > "$S/run/lease/$((now / 10 + i))"; done
+}
+
+@test "nginx: closed with no open mark, the page of keel-web" {
+    _nginx_start
+    run curl -s -w ' %{http_code}' "http://127.0.0.1:$PORT/remote.php/dav/"
+    _nginx_stop
+    [[ "$output" == "keel-web 50x page"*" 503" ]]
+}
+
+@test "nginx: the open mark with no lease answers 503 with no file read" {
+    _nginx_start
+    : > "$S/run/open"
+    rm "$S/default/50x.html"
+    run curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/remote.php/dav/"
+    local dav=$output
+    run curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/"
+    local root=$output
+    run curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/apps/files/"
+    _nginx_stop
+    [ "$dav" = 503 ]
+    [ "$root" = 503 ]
+    [ "$output" = 503 ]
+}
+
+@test "nginx: the open mark with a lease of the past answers 503" {
+    _nginx_start
+    : > "$S/run/open"
+    mkdir -p "$S/run/lease"
+    : > "$S/run/lease/$(( $(date +%s) / 10 - 1 ))"
+    run curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/remote.php/dav/"
+    _nginx_stop
+    [ "$output" = 503 ]
+}
+
+@test "nginx: the open mark and the lease send the request to PHP-FPM" {
+    _nginx_start
+    : > "$S/run/open"
+    _lease
+    # no PHP-FPM listens in the test: 502 shows that nginx sent it on
+    run curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/remote.php/dav/"
+    _nginx_stop
+    [ "$output" = 502 ]
+}

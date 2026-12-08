@@ -55,6 +55,18 @@ NEXTCLOUD_SESSION_PREFIX="${NEXTCLOUD_SESSION_PREFIX:-PHPREDIS_SESSION:}"
 # while OPEN is not there.
 NEXTCLOUD_READY="${NEXTCLOUD_READY:-/var/lib/keel-nextcloud/ready}"
 NEXTCLOUD_OPEN="${NEXTCLOUD_OPEN:-/run/keel-nextcloud/open}"
+# The lease (keel-nextcloud#19): nginx also needs a mark of the present
+# slot of 10 s in this directory, and only a pass of the gate writes it. A
+# node whose root file system died cannot run the gate (no exec), but OPEN
+# is on tmpfs and nginx runs from memory, so OPEN alone kept the site open
+# and every answer was 500 (the failure campaign of 2026-12-07, case C7).
+# Each open pass writes this slot and the next NEXTCLOUD_LEASE_SLOTS, so the
+# lease runs out 30 to 40 s after the last pass. A healthy node closes too
+# when no pass ends in that time: passes run every 5 s, and the lock of the
+# gate waits up to 60 s only behind a pass that hangs.
+NEXTCLOUD_LEASE="${NEXTCLOUD_LEASE:-/run/keel-nextcloud/lease}"
+# shellcheck disable=SC2034  # the gate reads it
+NEXTCLOUD_LEASE_SLOTS=3
 NEXTCLOUD_WAIT_TRIES="${NEXTCLOUD_WAIT_TRIES:-30}"
 NEXTCLOUD_LOGIN_RE='^[A-Za-z0-9._@-]+$'
 NEXTCLOUD_IDENT_RE='^[A-Za-z_][A-Za-z0-9_]*$'
@@ -396,6 +408,18 @@ nextcloud_gate() {
         0|OFF) echo open ;;
         *) echo closed ;;
     esac
+}
+
+# nextcloud_lease_slots EPOCH COUNT: the slot of 10 s of EPOCH (seconds
+# since 1970) and the COUNT next slots, one per line. nginx takes the same
+# slot from $msec ("1765100009.123" is 176510000) with the regular
+# expression ^(\d+)\d\. of 60-keel-nextcloud.conf.
+nextcloud_lease_slots() {
+    local epoch=${1-} count=${2-} i
+    [[ $epoch =~ ^[0-9]+$ && $count =~ ^[0-9]+$ ]] || return 1
+    for ((i = 0; i <= count; i++)); do
+        echo $((epoch / 10 + i))
+    done
 }
 
 # nextcloud_role_vip ROLE_FILE_TEXT: the VIP the role file names, or nothing
