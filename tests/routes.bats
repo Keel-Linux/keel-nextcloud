@@ -13,6 +13,7 @@ bats_require_minimum_version 1.5.0
 setup() {
     REPO="$BATS_TEST_DIRNAME/.."
     SITE="$REPO/overlay/etc/nginx/keel-default.d/60-keel-nextcloud.conf"
+    SLOTMAP="$REPO/overlay/etc/nginx/conf.d/keel-nextcloud-slot.conf"
     FRONT="$REPO/overlay/etc/nginx/keel-front.d/60-keel-nextcloud.conf"
 }
 
@@ -68,7 +69,10 @@ _denied() {
     [ "$opens" -eq 3 ]
     [ "$leases" -eq "$opens" ]
     [ "$bodies" -eq "$opens" ]
-    [ "$(grep -c 'if ($msec ~ "^(\\d+)\\d\\.") {' "$SITE")" -eq "$opens" ]
+    # the slot comes from the map of conf.d, never from an "if" with "set" in
+    # a location: such an "if" drops try_files (image round 2026-12-08)
+    [ "$(grep -c 'if ($msec' "$SITE")" -eq 0 ]
+    grep -q '^map $msec $keel_nextcloud_slot {' "$SLOTMAP"
 }
 
 # _nginx_start: the route of the site in a server of a scratch nginx, with
@@ -95,6 +99,7 @@ http {
     access_log off;
     # keel-web 0.4.4 defines it (keel-web-scheme.conf)
     map \$https \$keel_web_https { default \$https; }
+    include $SLOTMAP;
     client_body_temp_path $S/tmp/body;
     fastcgi_temp_path $S/tmp/fastcgi;
     proxy_temp_path $S/tmp/proxy;
@@ -163,6 +168,18 @@ _lease() {
     _lease
     # no PHP-FPM listens in the test: 502 shows that nginx sent it on
     run curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/remote.php/dav/"
+    _nginx_stop
+    [ "$output" = 502 ]
+}
+
+@test "nginx: a route of the front controller goes to index.php, not to a file" {
+    _nginx_start
+    : > "$S/run/open"
+    _lease
+    : > "$S/www/index.php"
+    # /login is no file: try_files sends it to /index.php/login, and no PHP-FPM
+    # listens in the test, so 502; 404 means nginx looked for a file "login"
+    run curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/login"
     _nginx_stop
     [ "$output" = 502 ]
 }

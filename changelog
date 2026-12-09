@@ -1,3 +1,17 @@
+keel-nextcloud-19.0 (12) keel; urgency=medium
+
+  * The slot of the lease (issue 19) comes from a map of nginx in
+    /etc/nginx/conf.d/keel-nextcloud-slot.conf, not from
+    "if ($msec ~ ...) { set ... }" in the locations of the site. That "if"
+    always matched, and nginx served the request in the context of the
+    "if", which does not inherit try_files. So /login and every other
+    route of the front controller was opened as a file and answered 404;
+    the commissioning of image round 2026-12-08 found it (cloud_simple:
+    url /login 404, the login screenshot failed). The safe "if" blocks
+    with only "return" stay.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 05:00:00 +0000
+
 keel-nextcloud-19.0 (11) keel; urgency=medium
 
   * The Monit probe of Redis asks the loopback port (redis-cli -h ::1 -p
