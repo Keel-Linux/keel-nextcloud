@@ -86,6 +86,9 @@ grep -qxF 'include /etc/nginx/keel-default.d/*.conf;' /etc/nginx/snippets/keel-w
 # The route reads $keel_web_https, the map of keel-web 0.4.4.
 [ -f /etc/nginx/conf.d/keel-web-scheme.conf ] \
     || fatal "/etc/nginx/conf.d/keel-web-scheme.conf is not there: keel-web 0.4.4 is the least"
+# The route reads $keel_nextcloud_slot, the map of this overlay.
+[ -f /etc/nginx/conf.d/keel-nextcloud-slot.conf ] \
+    || fatal "/etc/nginx/conf.d/keel-nextcloud-slot.conf is not in the image"
 NGINX_TEST=/etc/nginx/keel-nextcloud-test.conf
 cat > "$NGINX_TEST" <<'EOF'
 pid /run/keel-nextcloud-test.pid;
@@ -94,6 +97,7 @@ events { }
 http {
     include /etc/nginx/mime.types;
     include /etc/nginx/conf.d/keel-web-scheme.conf;
+    include /etc/nginx/conf.d/keel-nextcloud-slot.conf;
     server {
         listen 127.0.0.1:65080 default_server;
         root /var/www/keel-default;

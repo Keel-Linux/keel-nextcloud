@@ -1,3 +1,13 @@
+keel-nextcloud-19.0 (13) keel; urgency=medium
+
+  * The build test of nginx in conf.d/main includes the map of the slot
+    (/etc/nginx/conf.d/keel-nextcloud-slot.conf) and stops when it is not
+    there. Revision 12 added the map but not this include, so the build of
+    image round 2026-12-08 stopped with 'unknown "keel_nextcloud_slot"
+    variable'. A test runs the test block of conf.d/main with nginx.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 09 Dec 2026 09:15:00 +0000
+
 keel-nextcloud-19.0 (12) keel; urgency=medium
 
   * The slot of the lease (issue 19) comes from a map of nginx in
