@@ -183,3 +183,31 @@ _lease() {
     _nginx_stop
     [ "$output" = 502 ]
 }
+
+# The build runs "nginx -t" on a stand-in http block in conf.d/main. That
+# block must include each map the route reads: the build of image round
+# 2026-12-08 stopped on 'unknown "keel_nextcloud_slot" variable', because
+# the block did not include the map of conf.d. This test runs that block.
+@test "nginx: the test block of conf.d/main accepts the route of the site" {
+    NGINX_BIN="${NGINX_TEST_BIN:-$(command -v nginx || true)}"
+    [[ -n "$NGINX_BIN" && -x "$NGINX_BIN" ]] || skip "no nginx binary (set NGINX_TEST_BIN)"
+    S="$BATS_TEST_TMPDIR"
+    mkdir -p "$S/conf" "$S/tmp" "$S/default.d" "$S/logs"
+    echo 'types { text/html html; }' > "$S/conf/mime.types"
+    : > "$S/conf/fastcgi_params"
+    # keel-web 0.4.4 defines it (keel-web-scheme.conf)
+    echo 'map $https $keel_web_https { default $https; }' > "$S/conf/keel-web-scheme.conf"
+    cp "$SITE" "$S/default.d/"
+    sed -n "/^cat > \"\$NGINX_TEST\" <<'EOF'\$/,/^EOF\$/p" "$REPO/conf.d/main" | sed '1d;$d' \
+        | sed -e "s|^pid .*|pid $S/nginx.pid;|" \
+              -e "s|/etc/nginx/mime.types|$S/conf/mime.types|" \
+              -e "s|/etc/nginx/conf.d/keel-web-scheme.conf|$S/conf/keel-web-scheme.conf|" \
+              -e "s|/etc/nginx/conf.d/keel-nextcloud-slot.conf|$SLOTMAP|" \
+              -e "s|/etc/nginx/keel-default.d/|$S/default.d/|" \
+              -e "s|^http {|http { access_log off; client_body_temp_path $S/tmp/b; fastcgi_temp_path $S/tmp/f; proxy_temp_path $S/tmp/p; uwsgi_temp_path $S/tmp/u; scgi_temp_path $S/tmp/s;|" \
+        > "$S/conf/nginx.conf"
+    grep -q "include $S/default.d/\*.conf;" "$S/conf/nginx.conf"
+    run "$NGINX_BIN" -p "$S" -c "$S/conf/nginx.conf" -t
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
