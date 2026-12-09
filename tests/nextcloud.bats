@@ -403,7 +403,7 @@ assert c["apps_paths"][1]["writable"] is True
 }
 
 @test "lease_slots gives the slot that the regular expression of nginx takes from \$msec" {
-    # 60-keel-nextcloud.conf: if ($msec ~ "^(\d+)\d\.") { set $slot $1; }
+    # conf.d/keel-nextcloud-slot.conf: map $msec: "~^(?<s>\d+)\d\." $s
     local msec epoch nginx_slot
     for msec in 1765100000.000 1765100009.999 1765100010.000 1765100019.500 9999999999.999; do
         [[ "$msec" =~ ^([0-9]+)[0-9]\. ]]
