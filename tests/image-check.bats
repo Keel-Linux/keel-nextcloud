@@ -36,6 +36,9 @@ setup() {
         : > "$ROOT$file"
     done
     echo 'include /etc/redis/redis.conf.d/*.conf' > "$ROOT/etc/redis/redis.conf"
+    # the dpkg database of the tree: the server and mariadb-backup of one
+    # version (decision 0104)
+    status_db mariadb-server 1:11.8.9+ds-0+deb13u1 mariadb-backup 1:11.8.9+ds-0+deb13u1
     # stat answers root:root for version.php and the web user for the rest
     STUBS="$BATS_TEST_TMPDIR/bin"
     mkdir -p "$STUBS"
@@ -48,6 +51,18 @@ esac
 SH
     chmod +x "$STUBS/stat"
     export PATH="$STUBS:$PATH" ROOT WEB_OWNER="$me"
+}
+
+# status_db NAME VERSION...: a dpkg status file in ROOT with these packages
+# installed
+status_db() {
+    mkdir -p "$ROOT/var/lib/dpkg"
+    : > "$ROOT/var/lib/dpkg/status"
+    while [ "$#" -ge 2 ]; do
+        printf 'Package: %s\nStatus: install ok installed\nArchitecture: amd64\nVersion: %s\n\n' "$1" "$2" \
+            >> "$ROOT/var/lib/dpkg/status"
+        shift 2
+    done
 }
 
 @test "a good tree passes" {
@@ -110,4 +125,18 @@ SH
     run "$CHECK"
     [ "$status" -eq 1 ]
     [[ "$output" == *"keel_durable"* ]]
+}
+
+@test "no mariadb-backup fails: a replica would be seeded by the dump (0104)" {
+    status_db mariadb-server 1:11.8.9+ds-0+deb13u1
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"mariadb-backup is not installed"* ]]
+}
+
+@test "a mariadb-backup of another version than the server fails (0104)" {
+    status_db mariadb-server 1:11.8.9+ds-0+deb13u1 mariadb-backup 1:11.8.6-0+deb13u1
+    run "$CHECK"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"mariadb-backup 1:11.8.6-0+deb13u1 is not the version of mariadb-server 1:11.8.9+ds-0+deb13u1"* ]]
 }
