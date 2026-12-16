@@ -49,4 +49,20 @@ for gone in /usr/lib/inithooks/firstboot.d/40lnmp-check /etc/nginx/keel-default.
     [[ ! -e "$ROOT$gone" ]] || fail "$gone of lnmp is still there"
 done
 [[ ! -e "$ROOT/run/keel-nextcloud/open" ]] || fail "the image carries an open gate"
+# A replica of a pair is seeded by a physical copy that the holder makes
+# with mariadb-backup of the server's version (handbook decision 0104);
+# without it keel takes the client dump, which took more than 1000 s over
+# 250 ms (2026-12-09). common's plans/turnkey/mysql installs it.
+# pkgver NAME: the installed version of NAME in the tree, or nothing
+pkgver() {
+    dpkg-query --admindir="$ROOT/var/lib/dpkg" -W -f '${db:Status-Status} ${Version}' "$1" 2> /dev/null \
+        | sed -n 's/^installed //p'
+}
+server="$(pkgver mariadb-server)"
+backup="$(pkgver mariadb-backup)"
+if [[ -z "$backup" ]]; then
+    fail "mariadb-backup is not installed: a replica would be seeded by the client dump (decision 0104)"
+elif [[ "$backup" != "$server" ]]; then
+    fail "mariadb-backup $backup is not the version of mariadb-server $server (decision 0104)"
+fi
 exit "$failures"

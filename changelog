@@ -1,3 +1,16 @@
+keel-nextcloud-19.0 (14) keel; urgency=medium
+
+  * A new build for keel 0.23.173 (decision 0104: a replica of a pair is
+    seeded by a physical copy that the holder makes with mariadb-backup).
+    The image round of 2026-12-08 took Nextcloud out because the seed of
+    cloud_simple by the client dump took more than 1000 s over 250 ms.
+  * The image check fails when mariadb-backup is not installed, or is not
+    of the version of mariadb-server: without it keel takes the dump
+    again. common's plans/turnkey/mysql installs it (common PR 92); no
+    image of 2026-12-08 had it. tests/image-check.bats.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Wed, 16 Dec 2026 14:10:00 +0000
+
 keel-nextcloud-19.0 (13) keel; urgency=medium
 
   * The build test of nginx in conf.d/main includes the map of the slot
