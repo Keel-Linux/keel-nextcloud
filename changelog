@@ -1,3 +1,19 @@
+keel-nextcloud-19.0 (15) keel; urgency=medium
+
+  * A new build with keel 0.23.177 of the suite trixie of the Keel archive
+    (apt PR 167). With keel 0.23.173 the first seed of the cloud_simple
+    pair did not take the physical copy: the new binary log of the holder
+    named no GTID position yet, and keel took the dump (about 935 s over
+    250 ms). keel 0.23.174 and later take the physical copy in that case
+    too (keel issue 452). keel 0.23.177 also has the installer questions
+    of decision 0106, the static users of keel issue 455 and the mail
+    relay of decision 0092. The pool is the pool of the release round,
+    made from trixie; it must hold mariadb-backup of the version of
+    mariadb-server, or the image check stops the build. No other file of
+    this repository changed.
+
+ -- KeelLinux maintainers <admin@keellinux.org>  Thu, 17 Dec 2026 04:00:00 +0000
+
 keel-nextcloud-19.0 (14) keel; urgency=medium
 
   * A new build for keel 0.23.173 (decision 0104: a replica of a pair is
