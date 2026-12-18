@@ -152,7 +152,10 @@ cloud:
     - {id: gate-primary, at: primary, run: '/usr/lib/keel-nextcloud/keel-nextcloud-gate --state', match: '^open$'}
     - {id: gate-replica, at: replica, run: '/usr/lib/keel-nextcloud/keel-nextcloud-gate --state', match: '^closed$'}
     - {id: row-written, at: primary, run: 'mysql -e "CREATE DATABASE IF NOT EXISTS kc_probe; CREATE TABLE IF NOT EXISTS kc_probe.t (v INT); INSERT INTO kc_probe.t VALUES (42)"'}
-    - {id: row-replicated, at: replica, run: 'sleep 5; mysql -N -e "SELECT v FROM kc_probe.t"', match: '^42$'}
+    # the replica shows the row within 60 s: under the netem profile of the
+    # cloud passes (BR1-BR2 250 ms, 1 % loss) the lag was up to 7.5 s in 2 of
+    # 21 writes (round 2026-12-17), longer than a fixed sleep of 5 s
+    - {id: row-replicated, at: replica, run: 'for i in $(seq 60); do v=$(mysql -N -e "SELECT v FROM kc_probe.t" 2>/dev/null); [ "$v" = 42 ] && break; sleep 1; done; echo $v', match: '^42$'}
     - {id: files-follow, at: replica, run: 'k=$(cat /var/lib/keel/filesync/apikey); curl -s -H "X-API-Key: $k" http://127.0.0.1:8384/rest/config/folders', match: 'receiveonly'}
     # the primary sends and receives since keel 0.23.143 (keel#383): an old
     # primary gives back what the new primary lacks; the replica stays
